@@ -393,16 +393,357 @@ class PlatformLinksTest {
         }
     }
 
-    private inner class FakeSignIn(private val signedIn: Boolean) : SignIn {
+    private inner class FakeSignIn(
+        var signedIn: Boolean,
+        var provideCookieFile: Boolean = true,
+    ) : SignIn {
         val created = mutableListOf<File>()
 
         override fun isSignedIn(platform: Platform) = signedIn
 
-        override fun cookieFile(platform: Platform): File? =
-            File.createTempFile("signin", ".txt").also {
+        override fun cookieFile(platform: Platform): File? {
+            if (!provideCookieFile) return null
+            return File.createTempFile("signin", ".txt").also {
                 created += it
                 temporaryFiles += it
             }
+        }
+    }
+
+    private fun pushOutOfRemembered(links: PlatformLinks, count: Int = 8) {
+        repeat(count) { index ->
+            val match = PlatformMatcher.match("https://www.youtube.com/watch?v=evict00000$index")!!
+            val itemMedia = media(complete("m$index", 1280, 720), title = "Other $index")
+            val choices = FormatSelector.choices(itemMedia) { true }
+            links.remember(LinkState.Found(match, itemMedia, choices))
+        }
+    }
+
+    @Test
+    fun `freshFound refreshes a stale signed-in video with sign-in and keeps an unsigned one unsigned`() = runTest {
+        var now = 0L
+        val signIn = FakeSignIn(signedIn = true)
+        val cookiesExistedDuringLookup = mutableListOf<Boolean>()
+        val finder = FakeFinder { _, cookies ->
+            if (cookies == null) throw PlatformException(PlatformException.Kind.BOT_CHECK)
+            cookiesExistedDuringLookup += cookies.exists()
+            media(complete("m", 1280, 720))
+        }
+        val signedLinks = PlatformLinks(backgroundScope, finder, signIn, clock = { now })
+        signedLinks.look(video)
+        runCurrent()
+        signedLinks.retry(useSignIn = true)
+        runCurrent()
+        assertTrue((signedLinks.state.value as LinkState.Found).usedSignIn)
+
+        now += 21 * 60 * 1000L
+        assertNull("a stale signed-in answer is refreshed before downloading", signedLinks.freshFound())
+        runCurrent()
+
+        val refreshed = signedLinks.freshFound()!!
+        assertTrue(refreshed.usedSignIn)
+        assertEquals(listOf(false, true, true), finder.cookieFiles.map { it != null })
+        assertEquals(listOf(true, true), cookiesExistedDuringLookup)
+        assertTrue("every temporary cookie file is deleted", signIn.created.none { it.exists() })
+
+        // Unsigned video stays unsigned when refreshed past 20 minutes.
+        val unsignedSignIn = FakeSignIn(signedIn = true)
+        val unsignedFinder = FakeFinder { _, _ -> media(complete("m", 1280, 720)) }
+        val unsignedLinks = PlatformLinks(backgroundScope, unsignedFinder, unsignedSignIn, clock = { now })
+        unsignedLinks.look(video)
+        runCurrent()
+        assertFalse((unsignedLinks.state.value as LinkState.Found).usedSignIn)
+
+        now += 21 * 60 * 1000L
+        assertNull(unsignedLinks.freshFound())
+        runCurrent()
+
+        assertFalse(unsignedLinks.freshFound()!!.usedSignIn)
+        assertTrue("unsigned refresh never reads sign-in cookies", unsignedSignIn.created.isEmpty())
+        assertTrue(unsignedFinder.cookieFiles.all { it == null })
+    }
+
+    @Test
+    fun `freshAnswer refreshes a stale signed-in photo post with sign-in and keeps an unsigned one unsigned`() = runTest {
+        var now = 0L
+        val post = "https://www.instagram.com/p/Cabc123/"
+        val pictures = listOf(
+            PostItem("https://cdn.example/one.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1080, height = 1080),
+        )
+        val signIn = FakeSignIn(signedIn = true)
+        val finder = FakeFinder { _, cookies ->
+            if (cookies == null) throw PlatformException(PlatformException.Kind.NEEDS_LOGIN)
+            media(title = "Private post").copy(formats = emptyList(), items = pictures)
+        }
+        val signedLinks = PlatformLinks(backgroundScope, finder, signIn, clock = { now })
+        signedLinks.look(post)
+        runCurrent()
+        signedLinks.retry(useSignIn = true)
+        runCurrent()
+        assertTrue((signedLinks.state.value as LinkState.FoundPost).usedSignIn)
+
+        now += 21 * 60 * 1000L
+        assertNull("a stale signed-in post is refreshed before saving", signedLinks.freshAnswer())
+        runCurrent()
+
+        val refreshed = signedLinks.freshAnswer() as LinkState.FoundPost
+        assertTrue(refreshed.usedSignIn)
+        assertEquals(listOf(false, true, true), finder.cookieFiles.map { it != null })
+        assertTrue(signIn.created.none { it.exists() })
+
+        // Unsigned photo post stays unsigned when refreshed past 20 minutes.
+        val unsignedSignIn = FakeSignIn(signedIn = true)
+        val unsignedFinder = FakeFinder { _, _ ->
+            media(title = "Public post").copy(formats = emptyList(), items = pictures)
+        }
+        val unsignedLinks = PlatformLinks(backgroundScope, unsignedFinder, unsignedSignIn, clock = { now })
+        unsignedLinks.look(post)
+        runCurrent()
+        assertFalse((unsignedLinks.state.value as LinkState.FoundPost).usedSignIn)
+
+        now += 21 * 60 * 1000L
+        assertNull(unsignedLinks.freshAnswer())
+        runCurrent()
+
+        assertFalse((unsignedLinks.freshAnswer() as LinkState.FoundPost).usedSignIn)
+        assertTrue(unsignedSignIn.created.isEmpty())
+        assertTrue(unsignedFinder.cookieFiles.all { it == null })
+    }
+
+    @Test
+    fun `look on a stale answer to the same link keeps sign-in only if the current answer used it`() = runTest {
+        var now = 0L
+        val signIn = FakeSignIn(signedIn = true)
+        val finder = FakeFinder { _, cookies ->
+            if (cookies == null) throw PlatformException(PlatformException.Kind.BOT_CHECK)
+            media(complete("m", 1280, 720))
+        }
+        val signedLinks = PlatformLinks(backgroundScope, finder, signIn, clock = { now })
+        signedLinks.look(video)
+        runCurrent()
+        signedLinks.retry(useSignIn = true)
+        runCurrent()
+        assertTrue((signedLinks.state.value as LinkState.Found).usedSignIn)
+
+        now += 21 * 60 * 1000L
+        signedLinks.look(video)
+        assertTrue(signedLinks.state.value is LinkState.Looking)
+        runCurrent()
+
+        assertTrue((signedLinks.state.value as LinkState.Found).usedSignIn)
+        assertEquals(listOf(false, true, true), finder.cookieFiles.map { it != null })
+        assertTrue(signIn.created.none { it.exists() })
+
+        // Unsigned same-link stale refresh stays unsigned.
+        val unsignedSignIn = FakeSignIn(signedIn = true)
+        val unsignedFinder = FakeFinder { _, _ -> media(complete("m", 1280, 720)) }
+        val unsignedLinks = PlatformLinks(backgroundScope, unsignedFinder, unsignedSignIn, clock = { now })
+        unsignedLinks.look(video)
+        runCurrent()
+
+        now += 21 * 60 * 1000L
+        unsignedLinks.look(video)
+        runCurrent()
+
+        assertFalse((unsignedLinks.state.value as LinkState.Found).usedSignIn)
+        assertTrue(unsignedSignIn.created.isEmpty())
+        assertTrue(unsignedFinder.cookieFiles.all { it == null })
+    }
+
+    @Test
+    fun `an answer pushed out of the 8 remembered refreshes with sign-in only if it used sign-in`() = runTest {
+        val signIn = FakeSignIn(signedIn = true)
+        val finder = FakeFinder { _, cookies ->
+            if (cookies == null) throw PlatformException(PlatformException.Kind.BOT_CHECK)
+            media(complete("m", 1280, 720))
+        }
+        val signedLinks = PlatformLinks(backgroundScope, finder, signIn, clock = { 0L })
+        signedLinks.look(video)
+        runCurrent()
+        signedLinks.retry(useSignIn = true)
+        runCurrent()
+        assertTrue((signedLinks.state.value as LinkState.Found).usedSignIn)
+
+        pushOutOfRemembered(signedLinks, count = 8)
+        assertNull("an evicted answer is treated as stale", signedLinks.freshFound())
+        runCurrent()
+
+        assertTrue(signedLinks.freshFound()!!.usedSignIn)
+        assertEquals(listOf(false, true, true), finder.cookieFiles.map { it != null })
+        assertTrue(signIn.created.none { it.exists() })
+
+        // Evicted unsigned answer refreshes without sign-in.
+        val unsignedSignIn = FakeSignIn(signedIn = true)
+        val unsignedFinder = FakeFinder { _, _ -> media(complete("m", 1280, 720)) }
+        val unsignedLinks = PlatformLinks(backgroundScope, unsignedFinder, unsignedSignIn, clock = { 0L })
+        unsignedLinks.look(video)
+        runCurrent()
+
+        pushOutOfRemembered(unsignedLinks, count = 8)
+        assertNull(unsignedLinks.freshFound())
+        runCurrent()
+
+        assertFalse(unsignedLinks.freshFound()!!.usedSignIn)
+        assertTrue(unsignedSignIn.created.isEmpty())
+        assertTrue(unsignedFinder.cookieFiles.all { it == null })
+    }
+
+    @Test
+    fun `retry after a passing failure keeps sign-in for a signed-in attempt and stays unsigned otherwise`() = runTest {
+        val signIn = FakeSignIn(signedIn = true)
+        var signedAttempt = 0
+        val finder = FakeFinder { _, cookies ->
+            if (cookies == null) throw PlatformException(PlatformException.Kind.BOT_CHECK)
+            signedAttempt += 1
+            if (signedAttempt == 1) throw PlatformException(PlatformException.Kind.NETWORK)
+            media(complete("m", 1280, 720))
+        }
+        val signedLinks = PlatformLinks(backgroundScope, finder, signIn)
+        signedLinks.look(video)
+        runCurrent()
+        signedLinks.retry(useSignIn = true)
+        runCurrent()
+
+        val failed = signedLinks.state.value as LinkState.Failed
+        assertEquals(PlatformException.Kind.NETWORK, failed.problem.kind)
+        assertTrue(failed.usedSignIn)
+        assertFalse(failed.signInMayHelp)
+        assertTrue(signIn.created.none { it.exists() })
+
+        // Tapping Try again (retry with default useSignIn = false) keeps the person's sign-in choice.
+        signedLinks.retry()
+        runCurrent()
+
+        val found = signedLinks.state.value as LinkState.Found
+        assertTrue(found.usedSignIn)
+        assertEquals(listOf(false, true, true), finder.cookieFiles.map { it != null })
+        assertTrue(signIn.created.none { it.exists() })
+
+        // Unsigned failure retried with retry() stays unsigned.
+        val unsignedSignIn = FakeSignIn(signedIn = true)
+        var unsignedAttempt = 0
+        val unsignedFinder = FakeFinder { _, _ ->
+            unsignedAttempt += 1
+            if (unsignedAttempt == 1) throw PlatformException(PlatformException.Kind.NETWORK)
+            media(complete("m", 1280, 720))
+        }
+        val unsignedLinks = PlatformLinks(backgroundScope, unsignedFinder, unsignedSignIn)
+        unsignedLinks.look(video)
+        runCurrent()
+        assertFalse((unsignedLinks.state.value as LinkState.Failed).usedSignIn)
+
+        unsignedLinks.retry()
+        runCurrent()
+
+        assertFalse((unsignedLinks.state.value as LinkState.Found).usedSignIn)
+        assertTrue(unsignedSignIn.created.isEmpty())
+        assertTrue(unsignedFinder.cookieFiles.all { it == null })
+    }
+
+    @Test
+    fun `leaving a signed-in link and pasting it fresh or opening another link starts unsigned`() = runTest {
+        val signIn = FakeSignIn(signedIn = true)
+        val finder = FakeFinder { url, cookies ->
+            if (url == video && cookies == null) throw PlatformException(PlatformException.Kind.BOT_CHECK)
+            media(complete("m", 1280, 720))
+        }
+        val links = PlatformLinks(backgroundScope, finder, signIn, clock = { 0L })
+        links.look(video)
+        runCurrent()
+        links.retry(useSignIn = true)
+        runCurrent()
+        assertTrue((links.state.value as LinkState.Found).usedSignIn)
+
+        // Switching to a different link starts unsigned.
+        links.look(other)
+        runCurrent()
+        assertFalse((links.state.value as LinkState.Found).usedSignIn)
+        assertNull(finder.cookieFiles.last())
+
+        // Coming back to the earlier link starts unsigned rather than reusing the signed-in answer.
+        links.look(video)
+        runCurrent()
+        assertTrue(links.state.value is LinkState.Failed)
+        assertFalse((links.state.value as LinkState.Failed).usedSignIn)
+        assertNull(finder.cookieFiles.last())
+
+        // Sign in again, clear(), and paste the same link fresh: still starts unsigned.
+        links.retry(useSignIn = true)
+        runCurrent()
+        assertTrue((links.state.value as LinkState.Found).usedSignIn)
+
+        links.clear()
+        links.look(video)
+        runCurrent()
+        assertTrue(links.state.value is LinkState.Failed)
+        assertFalse((links.state.value as LinkState.Failed).usedSignIn)
+        assertNull(finder.cookieFiles.last())
+        assertTrue(signIn.created.none { it.exists() })
+    }
+
+    @Test
+    fun `cancelling a signed-in lookup still deletes its temporary cookie file`() = runTest {
+        val signIn = FakeSignIn(signedIn = true)
+        val pending = CompletableDeferred<PlatformMedia>()
+        val finder = FakeFinder { _, cookies ->
+            if (cookies == null) throw PlatformException(PlatformException.Kind.BOT_CHECK)
+            pending.await()
+        }
+        val links = PlatformLinks(backgroundScope, finder, signIn)
+        links.look(video)
+        runCurrent()
+
+        links.retry(useSignIn = true)
+        runCurrent()
+        assertEquals(1, signIn.created.size)
+        assertTrue("cookie file exists while lookup is in flight", signIn.created.single().exists())
+
+        links.clear()
+        runCurrent()
+
+        assertEquals(LinkState.Idle, links.state.value)
+        assertFalse("cookie file must be deleted when lookup is cancelled", signIn.created.single().exists())
+    }
+
+    @Test
+    fun `signing out before a signed-in refresh or retry fails plainly without falling back`() = runTest {
+        var now = 0L
+        val signIn = FakeSignIn(signedIn = true)
+        val finder = FakeFinder { _, cookies ->
+            if (cookies == null) throw PlatformException(PlatformException.Kind.BOT_CHECK)
+            media(complete("m", 1280, 720))
+        }
+        val links = PlatformLinks(backgroundScope, finder, signIn, clock = { now })
+        links.look(video)
+        runCurrent()
+        links.retry(useSignIn = true)
+        runCurrent()
+        assertEquals(2, finder.urls.size)
+
+        // User signs out, then answer expires and they tap Download.
+        signIn.signedIn = false
+        now += 21 * 60 * 1000L
+        assertNull(links.freshFound())
+        runCurrent()
+
+        val failed = links.state.value as LinkState.Failed
+        assertEquals(PlatformException.Kind.NEEDS_LOGIN, failed.problem.kind)
+        assertFalse(failed.signInMayHelp)
+        assertTrue(failed.usedSignIn)
+        assertEquals("must not fall back to an unsigned finder call", 2, finder.urls.size)
+        assertEquals("must not create a cookie file while signed out", 1, signIn.created.size)
+
+        // If isSignedIn is true but no cookie file can be produced, also fail plainly without calling finder.
+        signIn.signedIn = true
+        signIn.provideCookieFile = false
+        links.retry()
+        runCurrent()
+
+        val failedNoCookies = links.state.value as LinkState.Failed
+        assertEquals(PlatformException.Kind.NEEDS_LOGIN, failedNoCookies.problem.kind)
+        assertFalse(failedNoCookies.signInMayHelp)
+        assertTrue(failedNoCookies.usedSignIn)
+        assertEquals(2, finder.urls.size)
     }
 
     @Test

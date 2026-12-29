@@ -26,6 +26,8 @@ sealed interface LinkState {
     sealed interface Answer : LinkState {
         override val match: PlatformMatch
         val media: PlatformMedia
+        /** Whether this lookup used the browser's sign-in; refreshes and saved downloads use it only then. */
+        val usedSignIn: Boolean
     }
 
     /** A video. [choices] is never empty, and its first item is the best one. */
@@ -33,8 +35,7 @@ sealed interface LinkState {
         override val match: PlatformMatch,
         override val media: PlatformMedia,
         val choices: List<PlatformChoice>,
-        /** Whether this lookup used the browser's sign-in; a downloaded video's refresh uses it only then. */
-        val usedSignIn: Boolean = false,
+        override val usedSignIn: Boolean = false,
     ) : Answer {
         val best: PlatformChoice get() = choices.first()
     }
@@ -43,7 +44,7 @@ sealed interface LinkState {
     data class FoundPost(
         override val match: PlatformMatch,
         override val media: PlatformMedia,
-        val usedSignIn: Boolean = false,
+        override val usedSignIn: Boolean = false,
     ) : Answer {
         val items: List<PostItem> get() = media.items
     }
@@ -56,6 +57,7 @@ sealed interface LinkState {
         override val match: PlatformMatch,
         val problem: PlatformException,
         val signInMayHelp: Boolean,
+        val usedSignIn: Boolean = false,
     ) : LinkState
 }
 
@@ -125,19 +127,21 @@ class PlatformLinks(
         val state = _state.value
         val current = state.match
         val sameVideo = current != null && current.platform == match.platform && current.id == match.id
-        if (!force && sameVideo && !(state is LinkState.Answer && isStale(state))) return true
+        val staleSameAnswer = if (!force && sameVideo && state is LinkState.Answer && isStale(state)) state else null
+        if (!force && sameVideo && staleSameAnswer == null) return true
+        val withSignIn = useSignIn || (staleSameAnswer?.usedSignIn == true)
 
         val mine = ticket.incrementAndGet()
         running?.cancel()
         if (!force) {
-            recall(match)?.let {
+            recall(match, withSignIn)?.let {
                 _state.value = it
                 return true
             }
         }
         _state.value = LinkState.Looking(match)
         running = scope.launch {
-            val answer = resolve(match, useSignIn)
+            val answer = resolve(match, withSignIn)
             if (ticket.get() == mine) _state.value = answer
         }
         return true
@@ -150,7 +154,12 @@ class PlatformLinks(
     fun freshAnswer(): LinkState.Answer? {
         val answer = _state.value as? LinkState.Answer ?: return null
         if (!isStale(answer)) return answer
-        look(answer.match.url, force = true, allowOther = answer.match.platform == Platform.OTHER)
+        look(
+            answer.match.url,
+            force = true,
+            useSignIn = answer.usedSignIn,
+            allowOther = answer.match.platform == Platform.OTHER,
+        )
         return null
     }
 
@@ -159,8 +168,14 @@ class PlatformLinks(
 
     /** Asks again about the current link, for a failure the person chooses to retry. */
     fun retry(useSignIn: Boolean = false) {
-        val match = _state.value.match ?: return
-        look(match.url, force = true, useSignIn = useSignIn, allowOther = match.platform == Platform.OTHER)
+        val state = _state.value
+        val match = state.match ?: return
+        val withSignIn = useSignIn || when (state) {
+            is LinkState.Failed -> state.usedSignIn
+            is LinkState.Answer -> state.usedSignIn
+            else -> false
+        }
+        look(match.url, force = true, useSignIn = withSignIn, allowOther = match.platform == Platform.OTHER)
     }
 
     /** Forgets the current link and stops looking it up. */
@@ -171,15 +186,23 @@ class PlatformLinks(
     }
 
     private suspend fun resolve(match: PlatformMatch, useSignIn: Boolean): LinkState {
-        val cookies = if (useSignIn) signIn.cookieFile(match.platform) else null
+        val cookies = if (useSignIn) {
+            if (!signIn.isSignedIn(match.platform)) {
+                return failed(match, PlatformException.Kind.NEEDS_LOGIN, usedSignIn = true)
+            }
+            signIn.cookieFile(match.platform)
+                ?: return failed(match, PlatformException.Kind.NEEDS_LOGIN, usedSignIn = true)
+        } else {
+            null
+        }
         return try {
             val media = if (readsPages) finder.findOnPage(match.url, cookies) else finder.find(match.url, cookies)
             val choices = FormatSelector.choices(media, canJoin)
             when {
-                media.items.isNotEmpty() -> LinkState.FoundPost(match, media, cookies != null).also { remember(it) }
-                choices.isNotEmpty() -> LinkState.Found(match, media, choices, cookies != null).also { remember(it) }
-                media.isLive -> failed(match, PlatformException.Kind.LIVE)
-                else -> failed(match, PlatformException.Kind.NO_FORMAT)
+                media.items.isNotEmpty() -> LinkState.FoundPost(match, media, usedSignIn = cookies != null).also { remember(it) }
+                choices.isNotEmpty() -> LinkState.Found(match, media, choices, usedSignIn = cookies != null).also { remember(it) }
+                media.isLive -> failed(match, PlatformException.Kind.LIVE, usedSignIn = useSignIn)
+                else -> failed(match, PlatformException.Kind.NO_FORMAT, usedSignIn = useSignIn)
             }
         } catch (e: CancellationException) {
             throw e
@@ -189,22 +212,28 @@ class PlatformLinks(
                 match,
                 e,
                 signInMayHelp = signInWall && !useSignIn && signIn.isSignedIn(match.platform),
+                usedSignIn = useSignIn,
             )
         } catch (e: Exception) {
-            LinkState.Failed(match, PlatformException(PlatformException.Kind.ENGINE, e.message), signInMayHelp = false)
+            LinkState.Failed(
+                match,
+                PlatformException(PlatformException.Kind.ENGINE, e.message),
+                signInMayHelp = false,
+                usedSignIn = useSignIn,
+            )
         } finally {
             cookies?.delete()
         }
     }
 
-    private fun failed(match: PlatformMatch, kind: PlatformException.Kind) =
-        LinkState.Failed(match, PlatformException(kind), signInMayHelp = false)
+    private fun failed(match: PlatformMatch, kind: PlatformException.Kind, usedSignIn: Boolean = false) =
+        LinkState.Failed(match, PlatformException(kind), signInMayHelp = false, usedSignIn = usedSignIn)
 
     // Addresses the engine finds stop working after a while, so an answer is only kept for a short time.
 
     private fun keyOf(match: PlatformMatch) = "${match.platform}:${match.id}"
 
-    private fun remember(answer: LinkState.Answer) {
+    internal fun remember(answer: LinkState.Answer) {
         synchronized(remembered) {
             remembered.remove(keyOf(answer.match))
             remembered[keyOf(answer.match)] = Remembered(answer, clock())
@@ -217,7 +246,7 @@ class PlatformLinks(
         entry == null || clock() - entry.at > REMEMBERED_FOR_MILLIS
     }
 
-    private fun recall(match: PlatformMatch): LinkState.Answer? = synchronized(remembered) {
+    private fun recall(match: PlatformMatch, useSignIn: Boolean): LinkState.Answer? = synchronized(remembered) {
         val entry = remembered[keyOf(match)]
         when {
             entry == null -> null
@@ -225,6 +254,7 @@ class PlatformLinks(
                 remembered.remove(keyOf(match))
                 null
             }
+            entry.answer.usedSignIn != useSignIn -> null
             else -> entry.answer
         }
     }
