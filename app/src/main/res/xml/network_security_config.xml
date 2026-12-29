@@ -13,5 +13,6 @@
         <domain includeSubdomains="true">ublockorigin.github.io</domain>
         <domain includeSubdomains="true">pgl.yoyo.org</domain>
         <domain includeSubdomains="true">filters.adtidy.org</domain>
+        <domain includeSubdomains="true">api.github.com</domain>
     </domain-config>
 </network-security-config>
