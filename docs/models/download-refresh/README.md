@@ -40,10 +40,11 @@ java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir
 
 `DownloadRefreshStream.tla` (`DownloadRefreshStream.cfg`) models Android HLS/DASH streams across `DownloadManager` and
 Media3's `StreamDownloader`: run-tagged `DownloadRequest.data`, async Media3 `STATE_STOPPED` and `STATE_FAILED`
-callbacks, atomic `pauseDownload` and `cancelDownload` before signaling Media3, `retryDeniedStream` (with `startRun`,
-both `fresh != null` and `fresh == null`, unconditional `persist(id)` before starting Media3, and silent return when
-superseded), and `restore()` reconciliation pausing active Media3 entries whose Room row is `PAUSED`, `CANCELLED`, or
-`FAILED`. It checks `PauseStands`, `CancelStands`, `NoFailedActiveStream`, `NoHiddenTransfer`, `NeverStuck`,
+callbacks, offline/online `WAITING_FOR_NETWORK` transitions, atomic `pauseDownload` and `cancelDownload` before
+signaling Media3, `retryDeniedStream` (with `startRun`, both `fresh != null` and `fresh == null`, unconditional
+`persist(id)` before starting Media3, and silent return when superseded), and `restore()` reconciliation pausing active
+Media3 entries whose Room row satisfies `canResume` (`WAITING_FOR_NETWORK`, `PAUSED`, `CANCELLED`, or `FAILED`). It
+checks `PauseStands`, `CancelStands`, `NoFailedActiveStream`, `NoHiddenTransfer`, `NeverStuck`,
 `ResumeMatchesStartRun`, `RemovedStaysGone`, and `StreamDbNotFailedWhileMedia3Active`.
 
 Each ends with "No error has been found" (about 9,550,000 and 12,375,000 distinct states, ~3.5 min and ~5 min). A rule that

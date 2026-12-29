@@ -1,9 +1,14 @@
 package com.chaya.app.subtitles
 
 import com.chaya.app.download.LocalHttpsTestHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -16,6 +21,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** A site's subtitles fetched for a download, kept as SRT by download, read back, and deleted with it. */
 class SubtitleStoreTest {
@@ -304,5 +311,42 @@ class SubtitleStoreTest {
 
         assertFalse(writeTextAtomically(target, "{}"))
         assertFalse(target.exists())
+    }
+
+    @Test
+    fun `cancelling save aborts the in-flight HTTP call and writes no file`() = runBlocking {
+        val requestArrived = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requestArrived.countDown()
+                releaseResponse.await(10, TimeUnit.SECONDS)
+                return MockResponse().setBody(vtt)
+            }
+        }
+        try {
+            val job = launch(Dispatchers.IO) {
+                store.save(40, SubtitleSource("en", server.url("/slow.vtt").toString()))
+            }
+            assertTrue("request arrived at server", requestArrived.await(5, TimeUnit.SECONDS))
+
+            job.cancel()
+            withTimeout(5_000) { job.join() }
+
+            releaseResponse.countDown()
+            assertFalse(store.has(40))
+            assertNull(store.load(40))
+        } finally {
+            releaseResponse.countDown()
+        }
+    }
+
+    @Test
+    fun `save does not write when shouldWrite returns false`() = runBlocking {
+        server.enqueue(MockResponse().setBody(vtt))
+
+        assertFalse(store.save(41, SubtitleSource("en", server.url("/ok.vtt").toString()), shouldWrite = { false }))
+        assertFalse(store.has(41))
+        assertNull(store.load(41))
     }
 }

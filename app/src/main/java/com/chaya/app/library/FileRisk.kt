@@ -124,7 +124,9 @@ internal fun rememberCarefulOpener(): (FileToOpen, () -> Unit) -> Unit {
         { file, open ->
             scope.launch {
                 val risk = withContext(Dispatchers.IO) { FileRisk.of(file.name, file.mimeType, file.file) }
-                if (risk == null) open() else asked = Triple(file, risk, open)
+                withContext(Dispatchers.Main.immediate) {
+                    if (risk == null) open() else asked = Triple(file, risk, open)
+                }
             }
         }
     }

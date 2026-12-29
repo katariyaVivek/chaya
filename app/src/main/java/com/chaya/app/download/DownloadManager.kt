@@ -202,6 +202,17 @@ class DownloadManager(
     /** In-flight site-subtitle fetches keyed by download id, so post-download pipelines can wait for them. */
     private val subtitleFetches = ConcurrentHashMap<Long, Job>()
 
+    /** In-flight chapter writes keyed by download id, so deletion cancels and awaits them. */
+    private val chapterWrites = ConcurrentHashMap<Long, Job>()
+
+    /** Called before a fetched site subtitle is written; tests inject delete races here. */
+    @VisibleForTesting
+    internal var beforeSubtitleWrite: (Long) -> Unit = {}
+
+    /** Called before chapters are written; tests inject delete races here. */
+    @VisibleForTesting
+    internal var beforeChapterWrite: (Long) -> Unit = {}
+
     /** In-flight post-commit gallery exports keyed by download id, so deletion cancels and cleans them up. */
     private val galleryExports = ConcurrentHashMap<Long, Job>()
 
@@ -331,7 +342,7 @@ class DownloadManager(
             when {
                 task == null || (task.state == DownloadState.COMPLETED && task.filePath != null) ->
                     StreamDownloader.ReconcileAction.REMOVE
-                (task.state.canResume && !task.state.isUnderway) &&
+                task.state.canResume &&
                     (media3State == Download.STATE_QUEUED || media3State == Download.STATE_DOWNLOADING) ->
                     StreamDownloader.ReconcileAction.PAUSE
                 else -> StreamDownloader.ReconcileAction.KEEP
@@ -398,8 +409,8 @@ class DownloadManager(
         }
 
         val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
-        if (waiting.isNotEmpty() && networkMonitor != null) {
-            if (networkMonitor.isCurrentlyOnline()) {
+        if (waiting.isNotEmpty()) {
+            if (networkMonitor == null || networkMonitor.isCurrentlyOnline()) {
                 waiting.forEach { resumeDownloadInternal(it.id, onlyIfWaiting = true, expectedRun = null) }
             } else {
                 ensureServiceRunning()
@@ -545,8 +556,6 @@ class DownloadManager(
     ) {
         scope.launch {
             val id = nextId()
-            keepSubtitles(id, subtitles)
-            keepChapters(id, chapters)
             startStream(
                 id = id,
                 media = media,
@@ -555,6 +564,10 @@ class DownloadManager(
                 subtitlePipeline = subtitlePipeline,
                 lookup = lookup,
                 requestHeaders = requestHeaders,
+                beforeStart = {
+                    keepSubtitles(id, subtitles)
+                    keepChapters(id, chapters)
+                },
             )
         }
     }
@@ -566,9 +579,16 @@ class DownloadManager(
     private fun keepSubtitles(id: Long, source: SubtitleSource?) {
         val store = subtitles ?: return
         source ?: return
-        val job = scope.launch { store.save(id, source) }
+        lateinit var job: Job
+        job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            store.save(id, source) {
+                beforeSubtitleWrite(id)
+                synchronized(lockOf(id)) { find(id) != null }
+            }
+        }
         subtitleFetches[id] = job
         job.invokeOnCompletion { subtitleFetches.remove(id, job) }
+        job.start()
     }
 
     /** Waits for any site-subtitle fetch started with download [id] to settle before checking local subtitles. */
@@ -598,7 +618,15 @@ class DownloadManager(
     private fun keepChapters(id: Long, chapters: List<Chapter>) {
         val store = subtitles ?: return
         if (chapters.isEmpty()) return
-        scope.launch(Dispatchers.IO) { store.saveChapters(id, chapters) }
+        lateinit var job: Job
+        job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            beforeChapterWrite(id)
+            if (!synchronized(lockOf(id)) { find(id) != null }) return@launch
+            store.saveChapters(id, chapters)
+        }
+        chapterWrites[id] = job
+        job.invokeOnCompletion { chapterWrites.remove(id, job) }
+        job.start()
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -646,9 +674,11 @@ class DownloadManager(
                 if (freeBytes(saveDir) < needed) {
                     task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull, filePath = null)
                 } else {
-                    storeThenStart(task) { transfer(task) }
-                    keepSubtitles(id, request.subtitles)
-                    keepChapters(id, request.chapters)
+                    storeThenStart(task) {
+                        keepSubtitles(id, request.subtitles)
+                        keepChapters(id, request.chapters)
+                        transfer(task)
+                    }
                     null
                 }
             } finally {
@@ -762,6 +792,8 @@ class DownloadManager(
                 return@synchronized null
             }
             val stopRun = newRun(id)
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             val paused = current.copy(
                 state = DownloadState.PAUSED,
                 bytesPerSecond = 0L,
@@ -864,10 +896,14 @@ class DownloadManager(
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
                     val current = find(id)?.takeIf(canTake) ?: return@synchronized false
+                    val forceRelist = current.state == DownloadState.FAILED &&
+                        (current.error?.isDenied == true || current.error is DownloadError.Listing)
                     archiveFailures.remove(id) // asked again by the person: every file gets its full set of tries
+                    archiveListFreshness.remove(id)
+                    archiveDeferredRefusals.remove(id)
                     val run = newRun(id)
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null))
-                    runArchive(id, run)
+                    runArchive(id, run, forceRelist = forceRelist)
                     true
                 }
                 if (resumed) {
@@ -969,6 +1005,8 @@ class DownloadManager(
             val current = find(id) ?: return@synchronized null
             if (!current.state.isUnderway) return@synchronized null
             newRun(id)
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             val cancelled = current.copy(
                 state = DownloadState.CANCELLED,
                 bytesPerSecond = 0L,
@@ -1072,37 +1110,61 @@ class DownloadManager(
     }
 
     private fun deleteTaskNow(id: Long) {
-        subtitles?.forget(id)
+        var activeSubtitleFetch: Job? = null
+        var activeChapterWrite: Job? = null
         val own = synchronized(lockOf(id)) {
             val found = find(id)?.takeIf { it.isOwn } ?: return@synchronized null
+            activeSubtitleFetch = subtitleFetches.remove(id)?.also { it.cancel() }
+            activeChapterWrite = chapterWrites.remove(id)?.also { it.cancel() }
             speedSamples.remove(id)
             _downloads.update { list -> list.filterNot { it.id == id } }
             found
         }
         if (own != null) {
+            subtitles?.forget(id)
             own.ownUri?.let { u ->
                 runCatching {
                     context.contentResolver.releasePersistableUriPermission(u.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
-            scope.launch { dao.delete(id) }
+            scope.launch {
+                activeSubtitleFetch?.join()
+                activeChapterWrite?.join()
+                if (activeSubtitleFetch != null || activeChapterWrite != null) {
+                    subtitles?.forget(id)
+                }
+                dao.delete(id)
+            }
             return
         }
         // One step, so a join, MP4 finalization, or gallery export ending in between cannot commit or see its files
         // gone while its run still goes on.
         var activeListing: Listing? = null
+        var activeJoin: Job? = null
+        var activePack: Job? = null
+        var activeSaving: Saving? = null
         val current = synchronized(lockOf(id)) {
-            savingAsFile.remove(id)?.cancel()
+            savingAsFile[id]?.let { saving ->
+                saving.phase = ExportPhase.DELETING
+                saving.job?.cancel()
+                activeSaving = saving
+            }
             trackSets.merge(id, 1L, Long::plus)
             newRun(id)
             refreshedRuns.remove(id)
             archiveFailures.remove(id)
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             galleryExports.remove(id)?.cancel()
+            activeSubtitleFetch = subtitleFetches.remove(id)?.also { it.cancel() }
+            activeChapterWrite = chapterWrites.remove(id)?.also { it.cancel() }
             val latest = find(id)
             speedSamples.remove(id)
             // Its name stays taken until its files are gone: a new download given the name would lose its file to them.
             latest?.filePath?.takeUnless { latest.isTorrent }?.let(::keepNameReserved)
             _downloads.update { list -> list.filterNot { it.id == id } }
+            activeJoin = joins[id]?.job
+            activePack = packs[id]?.job
             if (latest != null && latest.isArchive) {
                 listing[id]?.let { active ->
                     activeListing = active
@@ -1114,8 +1176,9 @@ class DownloadManager(
             }
             latest
         }
+        subtitles?.forget(id)
         if (current != null && current.isTorrent) {
-            deleteTorrent(current)
+            deleteTorrent(current, activePack)
             return
         }
         if (current != null && current.isArchive) {
@@ -1123,23 +1186,33 @@ class DownloadManager(
         } else {
             downloader.cancel(id)
         }
-        if (current != null && current.isStream) {
-            obtainStreamDownloader(current.usesCookieFreeStreamDownloader()).deleteStream(id)
-        } else if (current != null) {
-            existingStreamDownloader(current.usesCookieFreeStreamDownloader())?.deleteStream(id)
-        } else {
-            streamDownloader?.deleteStream(id)
-            engineStreamDownloader?.deleteStream(id)
+        if (activeSaving == null) {
+            deleteStreamFor(current, id)
         }
         val keepArchiveFolder = activeListing != null
         scope.launch {
             // Before the wait: an app closed during it must not bring the deleted download back, or keep its files.
             rowWrites.withLock { dao.delete(id) }
             try {
-                if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
+                if (current != null && activeSaving == null) {
+                    deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
+                }
                 current?.exportedUri?.let { u -> galleryExporter.delete(u) }
                 // A writer still closing can put a file back; once it has gone, nothing does.
                 downloader.awaitIdle(id)
+                activeSaving?.let { saving ->
+                    saving.job?.join()
+                    saving.partial?.let { runCatching { it.delete() } }
+                    synchronized(lockOf(id)) { savingAsFile.remove(id, saving) }
+                    deleteStreamFor(current, id)
+                }
+                activeJoin?.join()
+                activePack?.join()
+                activeSubtitleFetch?.join()
+                activeChapterWrite?.join()
+                if (activeSubtitleFetch != null || activeChapterWrite != null) {
+                    subtitles?.forget(id)
+                }
                 if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
             } finally {
                 val releaseNow = if (activeListing != null) {
@@ -1157,6 +1230,18 @@ class DownloadManager(
         }
     }
 
+    private fun deleteStreamFor(current: DownloadTask?, id: Long) {
+        onDeleteStream(id)
+        if (current != null && current.isStream) {
+            obtainStreamDownloader(current.usesCookieFreeStreamDownloader()).deleteStream(id)
+        } else if (current != null) {
+            existingStreamDownloader(current.usesCookieFreeStreamDownloader())?.deleteStream(id)
+        } else {
+            streamDownloader?.deleteStream(id)
+            engineStreamDownloader?.deleteStream(id)
+        }
+    }
+
     /** Deletes the file [t] was saved to and everything it was working on beside it. */
     private fun deleteFilesOf(t: DownloadTask, keepArchiveFolder: Boolean = false) {
         t.filePath?.let { p ->
@@ -1170,7 +1255,7 @@ class DownloadManager(
      * Stops torrent [t] and deletes its files; one file of a torrent that is whole is deleted alone, and the folder with
      * the last of them.
      */
-    private fun deleteTorrent(t: DownloadTask) {
+    private fun deleteTorrent(t: DownloadTask, activePack: Job? = null) {
         val folder = torrentFolder(t)
         val stopped = torrents?.stop(t.id)
         t.exportedUri?.let(galleryExporter::delete)
@@ -1179,27 +1264,26 @@ class DownloadManager(
             rowWrites.withLock { dao.delete(t.id) }
             // What it still has in memory is written as it stops
             stopped?.join()
+            activePack?.join()
             if (t.state == DownloadState.COMPLETED) t.filePath?.let { File(it).delete() }
             val others = _downloads.value.any { it.filePath?.startsWith("${folder.path}/") == true }
             if (!others) folder.deleteRecursively()
         }
     }
 
-    /** Removes any `*.saving` partial files associated with [t] (whether or not `filePath` was assigned yet). */
+    /** Removes any `*.saving` partial files belonging to [t] without touching sibling tasks. */
     private fun deleteSavingFilesFor(t: DownloadTask) {
         t.filePath?.let { p -> runCatching { File("$p$SAVING_SUFFIX").delete() } }
         if (t.isStream) {
+            val taskMarker = ".task-${t.id}-"
             val base = sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" })
-            val exact = "$base.mp4$SAVING_SUFFIX"
-            val numberedPrefix = "$base ("
-            val numberedSuffix = ").mp4$SAVING_SUFFIX"
+            val exactLegacy = "$base.mp4$SAVING_SUFFIX"
             saveDir.listFiles().orEmpty().forEach { file ->
                 if (!file.isFile) return@forEach
                 val name = file.name
-                val matchesNumbered = name.startsWith(numberedPrefix) &&
-                    name.endsWith(numberedSuffix) &&
-                    name.substring(numberedPrefix.length, name.length - numberedSuffix.length).all { it.isDigit() }
-                if (name == exact || matchesNumbered) {
+                if (name.contains(taskMarker) && name.endsWith(SAVING_SUFFIX)) {
+                    runCatching { file.delete() }
+                } else if (name == exactLegacy) {
                     val targetPath = file.absolutePath.removeSuffix(SAVING_SUFFIX)
                     val activeElsewhere = synchronized(fileNameLock) { targetPath in reservedPaths }
                     if (!activeElsewhere) {
@@ -1327,6 +1411,7 @@ class DownloadManager(
         subtitlePipeline: SubtitlePipeline? = null,
         lookup: LookupSource? = null,
         requestHeaders: Map<String, String> = emptyMap(),
+        beforeStart: () -> Unit = {},
     ) {
         val task = DownloadTask(
             id = id,
@@ -1346,6 +1431,7 @@ class DownloadManager(
         val headers = streamHeadersFor(task, fallbackUserAgent = ua)
         val sd = obtainStreamDownloader(task.usesCookieFreeStreamDownloader())
         storeThenStart(task) {
+            beforeStart()
             sd.startStreamDownload(
                 taskId = id,
                 url = task.url,
@@ -1654,6 +1740,8 @@ class DownloadManager(
     /** Fails the download for [error], unless the person has paused, cancelled or restarted it meanwhile. */
     private fun failRun(id: Long, run: Long, error: Throwable) {
         withRun(id, run) {
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             val failed = find(id)?.copy(state = DownloadState.FAILED, error = DownloadError.from(error), updatedAt = System.currentTimeMillis())
                 ?: return@withRun
             apply(failed)
@@ -1964,7 +2052,7 @@ class DownloadManager(
      * and the run that last asked for it ([askedBy]), whose result it is. Both, and its place in [joins], change only
      * under the download's lock.
      */
-    private class Join(val tracks: Long, var askedBy: Long)
+    private class Join(val tracks: Long, var askedBy: Long, var job: Job? = null)
 
     /** The join under way for each download, so a resume asks the running one rather than starting a second. */
     private val joins = ConcurrentHashMap<Long, Join>()
@@ -1993,16 +2081,24 @@ class DownloadManager(
             }
             val join = Join(trackSetOf(id), runOf(id))
             joins[id] = join
-            scope.launch { joinNow(id, join, picture, sound) }
+            join.job = scope.launch { joinNow(id, join, picture, sound) }
         }
     }
 
+    @VisibleForTesting
+    internal var beforeJoinStart: (Long) -> Unit = {}
+
     private suspend fun joinNow(id: Long, join: Join, picture: File, sound: File) {
-        val output = find(id)?.filePath?.let(::File)
-        if (output == null) {
-            synchronized(lockOf(id)) { joins.remove(id, join) }
-            return
-        }
+        beforeJoinStart(id)
+        val output = synchronized(lockOf(id)) {
+            val current = stillRunning(id, join.askedBy) && trackSetOf(id) == join.tracks
+            val file = if (current) find(id)?.filePath?.let(::File) else null
+            if (file == null) {
+                joins.remove(id, join)
+                if (stillRunning(id, join.askedBy) && trackSetOf(id) != join.tracks) runTracks(id)
+            }
+            file
+        } ?: return
         val joined = File("${output.path}$JOINING_SUFFIX")
         val container = JoinContainer.forFile(output)
         val failure = try {
@@ -2079,13 +2175,14 @@ class DownloadManager(
      * What is left of an archive: its list, then each file not yet fetched, then the ZIP. It works out where it
      * is from the files in its folder, so it is safe to call again after any interruption.
      */
-    private fun runArchive(id: Long, run: Long) {
+    private fun runArchive(id: Long, run: Long, forceRelist: Boolean = false) {
         withRun(id, run) {
             val t = find(id) ?: return@withRun
             val folder = archiveFolder(t) ?: return@withRun
             val list = File(folder, ARCHIVE_LIST)
-            if (!list.exists()) {
-                listArchive(t, run, folder, list)
+            val activeListing = listing[id]
+            if (!list.exists() || forceRelist || activeListing != null) {
+                listArchive(t, run, folder, list, refresh = activeListing?.refresh ?: list.exists())
                 return@withRun
             }
             val entries = ArchiveEntry.readAll(list)
@@ -2093,14 +2190,36 @@ class DownloadManager(
                 failRun(id, run, ArchiveListingException("There was nothing to save", retryable = false))
                 return@withRun
             }
-            val done = entries.count { File(folder, it.name).exists() || File(folder, it.name + SKIPPED_SUFFIX).exists() }
-            val next = entries.firstOrNull { !File(folder, it.name).exists() && !File(folder, it.name + SKIPPED_SUFFIX).exists() }
+            val deferred = archiveDeferredRefusals[id]?.takeIf { it.run == run }?.names.orEmpty()
+            val done = entries.count {
+                File(folder, it.name).exists() || File(folder, it.name + SKIPPED_SUFFIX).exists() || it.name in deferred
+            }
+            val next = entries.firstOrNull {
+                !File(folder, it.name).exists() && !File(folder, it.name + SKIPPED_SUFFIX).exists() && it.name !in deferred
+            }
             setStep(id, DownloadStep.FetchingFiles(saved = done, found = entries.size))
-            if (next == null) packArchive(id, run, folder, entries.map { it.name }) else fetchArchiveEntry(t, run, folder, next)
+            if (next != null) {
+                fetchArchiveEntry(t, run, folder, next)
+                return@withRun
+            }
+            if (deferred.isNotEmpty()) {
+                val anySaved = entries.any { File(folder, it.name).exists() }
+                if (!anySaved) {
+                    archiveDeferredRefusals.remove(id)
+                    archiveListFreshness.remove(id)
+                    failRun(id, run, RefusedAgainException())
+                    return@withRun
+                }
+                for (name in deferred) {
+                    File(folder, name + SKIPPED_SUFFIX).createNewFile()
+                }
+                archiveDeferredRefusals.remove(id)
+            }
+            packArchive(id, run, folder, entries.map { it.name })
         }
     }
 
-    private fun listArchive(t: DownloadTask, run: Long, folder: File, list: File) {
+    private fun listArchive(t: DownloadTask, run: Long, folder: File, list: File, refresh: Boolean = false) {
         val lister = archiveLister ?: run {
             failRun(t.id, run, ArchiveListingException("Saving a whole account isn't available here", retryable = false))
             return
@@ -2113,7 +2232,12 @@ class DownloadManager(
             setStep(t.id, DownloadStep.FindingPosts(found = 0))
             return
         }
-        val entry = Listing(askedBy = run)
+        val target = if (refresh) {
+            File(folder, ARCHIVE_LIST_REFRESH).also { staged -> cleanStagedList(staged) }
+        } else {
+            list
+        }
+        val entry = Listing(askedBy = run, refresh = refresh)
         listing[t.id] = entry
         setStep(t.id, DownloadStep.FindingPosts(found = 0))
         scope.launch {
@@ -2126,14 +2250,16 @@ class DownloadManager(
                 }
             }
             if (!proceed) {
+                if (refresh) cleanStagedList(target)
                 if (deleteBeforeStart) finishDeferredListingDelete(t, entry, folder)
                 return@launch
             }
             try {
-                lister.list(t.url, list, stop) { found ->
+                lister.list(t.url, target, stop) { found ->
                     setStep(t.id, DownloadStep.FindingPosts(found))
                 }
             } catch (e: CancellationException) {
+                if (refresh) cleanStagedList(target)
                 val shouldDelete = synchronized(lockOf(t.id)) {
                     listing.remove(t.id, entry)
                     entry.deleteFolder
@@ -2141,6 +2267,7 @@ class DownloadManager(
                 if (shouldDelete) finishDeferredListingDelete(t, entry, folder)
                 throw e
             } catch (e: Exception) {
+                if (refresh) cleanStagedList(target)
                 val (activeRun, shouldDelete) = synchronized(lockOf(t.id)) {
                     listing.remove(t.id, entry)
                     val active = if (coroutineContext.isActive && stillRunning(t.id, entry.askedBy)) entry.askedBy else null
@@ -2162,13 +2289,36 @@ class DownloadManager(
             // No list means a pause or cancel stopped the listing. If it was resumed in the meantime, list again.
             val shouldDelete = synchronized(lockOf(t.id)) {
                 listing.remove(t.id, entry)
-                if (!entry.deleteFolder && coroutineContext.isActive && stillRunning(t.id, entry.askedBy)) {
+                val active = !entry.deleteFolder && coroutineContext.isActive && stillRunning(t.id, entry.askedBy)
+                if (!active) {
+                    if (refresh) cleanStagedList(target)
+                } else if (refresh) {
+                    if (target.exists()) {
+                        try {
+                            ArchiveEntry.mergeRefresh(folder, list, target, SKIPPED_SUFFIX)
+                            archiveListFreshness[t.id] = ArchiveRunList(entry.askedBy, ArchiveListFreshness.Refreshed)
+                            archiveDeferredRefusals.remove(t.id)
+                            runArchive(t.id, entry.askedBy)
+                        } catch (e: Exception) {
+                            cleanStagedList(target)
+                            failRun(t.id, entry.askedBy, e)
+                        }
+                    } else {
+                        cleanStagedList(target)
+                        listArchive(t, entry.askedBy, folder, list, refresh = true)
+                    }
+                } else {
                     runArchive(t.id, entry.askedBy)
                 }
                 entry.deleteFolder
             }
             if (shouldDelete) finishDeferredListingDelete(t, entry, folder)
         }
+    }
+
+    private fun cleanStagedList(staged: File) {
+        staged.delete()
+        File(staged.path + ".partial").delete()
     }
 
     private fun finishDeferredListingDelete(t: DownloadTask, entry: Listing, folder: File) {
@@ -2228,6 +2378,23 @@ class DownloadManager(
                 failRun(id, run, error)
                 return@withRun
             }
+            if (kind.isDenied) {
+                archiveFailures.remove(id)
+                File(folder, entry.name + PART_SUFFIX).delete()
+                when (archiveFreshnessOf(id, run)) {
+                    ArchiveListFreshness.Initial -> {
+                        val task = find(id) ?: return@withRun
+                        listArchive(task, run, folder, File(folder, ARCHIVE_LIST), refresh = true)
+                    }
+                    ArchiveListFreshness.Refreshed -> {
+                        val bucket = archiveDeferredRefusals[id]?.takeIf { it.run == run }
+                            ?: DeferredRefusals(run).also { archiveDeferredRefusals[id] = it }
+                        bucket.names += entry.name
+                        runArchive(id, run)
+                    }
+                }
+                return@withRun
+            }
             // Offline, the files wait for the connection; a network error while online is retried as before.
             if (networkMonitor != null && kind is DownloadError.Network && !networkMonitor.isCurrentlyOnline()) {
                 archiveRetries.remove(id)?.cancel()
@@ -2285,7 +2452,7 @@ class DownloadManager(
      * A ZIP pack of an archive under way: the run that last asked for it ([askedBy]), whose result it is.
      * Read, updated, and its place in [packs] changed only under [lockOf] for that archive.
      */
-    private class Pack(var askedBy: Long)
+    private class Pack(var askedBy: Long, var job: Job? = null)
 
     /** The ZIP pack under way for each archive, so a resume adopts the running one rather than starting a second. */
     private val packs = ConcurrentHashMap<Long, Pack>()
@@ -2306,17 +2473,22 @@ class DownloadManager(
             }
             val pack = Pack(askedBy = run)
             packs[id] = pack
-            scope.launch { packNow(id, pack, folder, names, into) }
+            pack.job = scope.launch { packNow(id, pack, folder, names, into) }
         }
     }
 
+    @VisibleForTesting
+    internal var beforeArchivePackStart: (Long) -> Unit = {}
+
     private suspend fun packNow(id: Long, pack: Pack, folder: File, names: List<String>, into: File?) {
+        beforeArchivePackStart(id)
         val output = synchronized(lockOf(id)) {
             val file = if (stillRunning(id, pack.askedBy)) into ?: find(id)?.filePath?.let(::File) else null
             if (file == null) packs.remove(id, pack)
             file
         } ?: return
         val packing = File("${output.path}$ZIPPING_SUFFIX")
+        var stoppedEarly = false
         val failure = try {
             ZipOutputStream(packing.outputStream().buffered()).use { zip ->
                 onArchivePackWriting(id)
@@ -2324,6 +2496,10 @@ class DownloadManager(
                 zip.setLevel(Deflater.NO_COMPRESSION)
                 val missing = mutableListOf<String>()
                 for (name in names) {
+                    if (!synchronized(lockOf(id)) { stillRunning(id, pack.askedBy) }) {
+                        stoppedEarly = true
+                        break
+                    }
                     val file = File(folder, name)
                     if (!file.exists()) {
                         missing += name
@@ -2333,13 +2509,17 @@ class DownloadManager(
                     file.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
-                if (missing.isNotEmpty()) {
-                    zip.putNextEntry(ZipEntry(NOT_SAVED_NOTE))
-                    zip.write(
-                        ("Chaya couldn't save these: the site no longer had them, or would not send them.\n\n" +
-                            missing.joinToString("\n") + "\n").toByteArray()
-                    )
-                    zip.closeEntry()
+                if (!stoppedEarly && missing.isNotEmpty()) {
+                    if (!synchronized(lockOf(id)) { stillRunning(id, pack.askedBy) }) {
+                        stoppedEarly = true
+                    } else {
+                        zip.putNextEntry(ZipEntry(NOT_SAVED_NOTE))
+                        zip.write(
+                            ("Chaya couldn't save these: the site no longer had them, or would not send them.\n\n" +
+                                missing.joinToString("\n") + "\n").toByteArray()
+                        )
+                        zip.closeEntry()
+                    }
                 }
             }
             null
@@ -2355,6 +2535,11 @@ class DownloadManager(
             when {
                 !stillRunning(id, pack.askedBy) -> {
                     packing.delete()
+                    false
+                }
+                stoppedEarly -> {
+                    packing.delete()
+                    packArchive(id, pack.askedBy, folder, names, into)
                     false
                 }
                 failure != null -> {
@@ -2405,13 +2590,39 @@ class DownloadManager(
     /** Per archive: a wait before asking for a failed file again, which a pause, cancel or delete stops. */
     private val archiveRetries = java.util.concurrent.ConcurrentHashMap<Long, Job>()
 
+    /** Freshness of an archive's `list.jsonl` in the current run. */
+    private enum class ArchiveListFreshness {
+        /** The list from the start of the run (freshly listed when none existed, or reused from disk). */
+        Initial,
+        /** Re-listed once in this run after an expired-address refusal or on Try again. */
+        Refreshed,
+    }
+
+    private data class ArchiveRunList(val run: Long, val freshness: ArchiveListFreshness)
+
+    /** Per-run archive list freshness, read and mutated only under [lockOf] for that archive. */
+    private val archiveListFreshness = ConcurrentHashMap<Long, ArchiveRunList>()
+
+    private fun archiveFreshnessOf(id: Long, run: Long): ArchiveListFreshness =
+        archiveListFreshness[id]?.takeIf { it.run == run }?.freshness ?: ArchiveListFreshness.Initial
+
+    private data class DeferredRefusals(val run: Long, val names: MutableSet<String> = LinkedHashSet())
+
     /**
-     * A profile listing under way for an archive: the run that last asked for it ([askedBy]), and whether
-     * [deleteTaskNow] deferred deleting its `.items/` folder until the listing exits so the stop file stays on disk.
-     * Read, updated, and its place in [listing] changed only under [lockOf] for that archive.
+     * Post-refresh HTTP 401/403 refusals deferred until the fetch pass finishes, so an interruption (pause, cancel,
+     * delete, or transient network error) never leaks permanent `.gone` markers onto disk. Guarded by [lockOf].
+     */
+    private val archiveDeferredRefusals = ConcurrentHashMap<Long, DeferredRefusals>()
+
+    /**
+     * A profile listing under way for an archive: the run that last asked for it ([askedBy]), whether it is a
+     * staged relist ([refresh]), and whether [deleteTaskNow] deferred deleting its `.items/` folder until the listing
+     * exits so the stop file stays on disk. Read, updated, and its place in [listing] changed only under [lockOf]
+     * for that archive.
      */
     private class Listing(
         var askedBy: Long,
+        val refresh: Boolean = false,
         var deleteFolder: Boolean = false,
         var deleteInProgress: Boolean = false,
         var folderDeleted: Boolean = false,
@@ -2424,8 +2635,14 @@ class DownloadManager(
         t.filePath?.let { File("$it$ITEMS_SUFFIX").apply { mkdirs() } }
 
     private fun folderBytes(folder: File): Long =
-        folder.listFiles()?.filter { it.isFile && it.name != ARCHIVE_LIST && it.name != ARCHIVE_STOP }
-            ?.sumOf { it.length() } ?: 0L
+        folder.listFiles()?.filter {
+            it.isFile &&
+                it.name != ARCHIVE_LIST &&
+                it.name != ARCHIVE_LIST_REFRESH &&
+                it.name != ARCHIVE_STOP &&
+                !it.name.endsWith(".partial") &&
+                !it.name.endsWith(".merged")
+        }?.sumOf { it.length() } ?: 0L
 
     /**
      * Shows [step] on a task that is still downloading. Atomic, so a report racing a pause cannot write a step back
@@ -2455,12 +2672,31 @@ class DownloadManager(
     // Streams saved as files
     // ------------------------------------------------------------------ //
 
-    /** Exports running now, by task, so a pause, cancel or delete can stop them. */
-    private val savingAsFile = ConcurrentHashMap<Long, Job>()
+    /** Single-value lifecycle phase for an in-flight stream MP4 export; mutated only under [lockOf]. */
+    private enum class ExportPhase { RUNNING, STOPPING, DELETING }
+
+    /**
+     * Per-task MP4 export handle, synchronized under [lockOf] (matching [Join] and [Pack]).
+     * Kept in [savingAsFile] across [ExportPhase.STOPPING] and [ExportPhase.DELETING] until [job] has wound down.
+     */
+    private class Saving(
+        var phase: ExportPhase = ExportPhase.RUNNING,
+        var job: Job? = null,
+        var stopJob: Job? = null,
+        var partial: File? = null,
+    )
+
+    /** Exports running or unwinding now, by task, so a pause, cancel, retry or delete coordinates cleanly. */
+    private val savingAsFile = ConcurrentHashMap<Long, Saving>()
+    private val savingToken = AtomicLong(0)
 
     /** Called by [saveStreamAsFile] right after [StreamExporter.export] returns and before finalization takes the lock. */
     @VisibleForTesting
     internal var beforeSaveFinalize: (Long) -> Unit = {}
+
+    /** Called right before [deleteStreamFor] removes a task's Media3 cached stream. */
+    @VisibleForTesting
+    internal var onDeleteStream: (Long) -> Unit = {}
 
     private var browserExporter: StreamExporter? = null
     private var engineExporter: StreamExporter? = null
@@ -2486,57 +2722,100 @@ class DownloadManager(
      */
     fun saveAsFile(id: Long) {
         runAfterRestore {
-            val t = find(id) ?: return@runAfterRestore
-            if (!t.canSaveAsFile) return@runAfterRestore
-            startSavingAsFile(id)
+            val shouldStart = synchronized(lockOf(id)) {
+                val t = find(id) ?: return@synchronized false
+                t.canSaveAsFile || (t.isStream && t.filePath == null && savingAsFile[id]?.phase == ExportPhase.STOPPING)
+            }
+            if (shouldStart) startSavingAsFile(id)
         }
     }
 
     private fun startSavingAsFile(id: Long) {
-        val job = scope.launch(start = CoroutineStart.LAZY) { saveStreamAsFile(id) }
-        if (savingAsFile.putIfAbsent(id, job) != null) {
-            job.cancel()
-            return
+        var toStart: Job? = null
+        val waitFor: Job? = synchronized(lockOf(id)) {
+            val existing = savingAsFile[id]
+            when (existing?.phase) {
+                null -> {
+                    val handle = Saving(ExportPhase.RUNNING)
+                    val job = scope.launch(start = CoroutineStart.LAZY) { saveStreamAsFile(id, handle) }
+                    handle.job = job
+                    savingAsFile[id] = handle
+                    toStart = job
+                    null
+                }
+                ExportPhase.RUNNING, ExportPhase.DELETING -> null
+                ExportPhase.STOPPING -> existing.stopJob ?: existing.job
+            }
         }
-        job.invokeOnCompletion { savingAsFile.remove(id, job) }
-        job.start()
+        toStart?.start()
+        if (waitFor != null) {
+            scope.launch {
+                waitFor.join()
+                val nextJob = synchronized(lockOf(id)) {
+                    val t = find(id) ?: return@synchronized null
+                    if (!t.isStream || t.filePath != null || savingAsFile[id] != null) return@synchronized null
+                    val handle = Saving(ExportPhase.RUNNING)
+                    val job = scope.launch(start = CoroutineStart.LAZY) { saveStreamAsFile(id, handle) }
+                    handle.job = job
+                    savingAsFile[id] = handle
+                    job
+                }
+                nextJob?.start()
+            }
+        }
     }
 
     /**
-     * Exports the cached stream to `<name>.mp4.saving`, renames it once Media3 is done and the file checks out,
-     * removes the cached copy and completes the task with the file, which then goes to Movies like any other
-     * download. Whatever goes wrong, the cached copy stays, so the stream still plays and can be saved again.
+     * Exports the cached stream to `<base>.task-<id>-<token>.mp4.saving`, renames it once Media3 is done and the file
+     * checks out, removes the cached copy and completes the task with the file, which then goes to Movies like any
+     * other download. Whatever goes wrong, the cached copy stays, so the stream still plays and can be saved again.
      */
-    private suspend fun saveStreamAsFile(id: Long) {
-        ready.await()
-        val t = find(id) ?: return
-        val activeExporter = exporterFor(t)
-        val cached = activeExporter.cachedBytes(id)
-        if (cached == null) {
-            keepInCache(id, "Plays in Chaya · not all of it is downloaded, so it can't be saved as MP4")
-            return
-        }
-        // Both copies exist for a while: the cached pieces and the new file.
-        if (freeBytes(saveDir) < cached + MIN_FREE_BYTES_TO_START) {
-            keepInCache(id, "Plays in Chaya · not enough space to save it as MP4")
-            return
-        }
-        val currentJob = coroutineContext[Job]
-        val output = reserveFileName(sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
-        val reserved = mutableListOf(output)
+    private suspend fun saveStreamAsFile(id: Long, handle: Saving) {
+        val reserved = mutableListOf<File>()
         // Once each: a name given back may be another download's a moment later
         fun giveNamesBack() {
             reserved.forEach(::releaseReservedPath)
             reserved.clear()
         }
+        var committedExporter: StreamExporter? = null
         try {
-            val partial = File("${output.path}$SAVING_SUFFIX")
-            apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
+            ready.await()
+            val t = synchronized(lockOf(id)) {
+                if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING) return@synchronized null
+                find(id)
+            } ?: return
+            val activeExporter = exporterFor(t)
+            val cached = activeExporter.cachedBytes(id)
+            if (cached == null) {
+                finishKeepInCache(id, handle, "Plays in Chaya · not all of it is downloaded, so it can't be saved as MP4")
+                return
+            }
+            // Both copies exist for a while: the cached pieces and the new file.
+            if (freeBytes(saveDir) < cached + MIN_FREE_BYTES_TO_START) {
+                finishKeepInCache(id, handle, "Plays in Chaya · not enough space to save it as MP4")
+                return
+            }
+            val base = sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" })
+            val output = reserveFileName("$base.mp4")
+            reserved += output
+            val partial = File(saveDir, "$base.task-$id-${savingToken.incrementAndGet()}.mp4$SAVING_SUFFIX")
+            val entered = synchronized(lockOf(id)) {
+                if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING) return@synchronized false
+                val latest = find(id) ?: return@synchronized false
+                handle.partial = partial
+                apply(latest.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
+                true
+            }
+            if (!entered) return
             ensureServiceRunning()
             val result = try {
                 activeExporter.export(id, partial) { fraction ->
-                    _downloads.update { list ->
-                        list.map { if (it.id == id && it.step is DownloadStep.SavingAsMp4) it.copy(step = DownloadStep.SavingAsMp4(fraction)) else it }
+                    synchronized(lockOf(id)) {
+                        if (savingAsFile[id] === handle && handle.phase == ExportPhase.RUNNING) {
+                            find(id)?.takeIf { it.step is DownloadStep.SavingAsMp4 }?.let { current ->
+                                apply(current.copy(step = DownloadStep.SavingAsMp4(fraction)))
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -2544,31 +2823,37 @@ class DownloadManager(
                 throw e
             } catch (e: Exception) {
                 partial.delete()
-                // Why, in Diagnostics: a stream that a server answered with a decoy or an error reads as a failed save.
-                eventLog?.record(
-                    ChayaEvent.CaughtException(
-                        tag = "stream-save",
-                        message = ChayaEvent.scrubbedText(
-                            "task $id, $cached bytes downloaded: ${e::class.simpleName}: ${e.message}" +
-                                (e.cause?.let { " (cause ${it::class.simpleName}: ${it.message})" } ?: ""),
-                        ).take(600),
-                    ),
-                )
-                // Before it is said: downloaded again on seeing that, the video would be "Clip (2)" for nothing
-                giveNamesBack()
-                keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
+                val stillRunning = synchronized(lockOf(id)) {
+                    savingAsFile[id] === handle && handle.phase == ExportPhase.RUNNING
+                }
+                if (stillRunning) {
+                    // Why, in Diagnostics: a stream that a server answered with a decoy or an error reads as a failed save.
+                    eventLog?.record(
+                        ChayaEvent.CaughtException(
+                            tag = "stream-save",
+                            message = ChayaEvent.scrubbedText(
+                                "task $id, $cached bytes downloaded: ${e::class.simpleName}: ${e.message}" +
+                                    (e.cause?.let { " (cause ${it::class.simpleName}: ${it.message})" } ?: ""),
+                            ).take(600),
+                        ),
+                    )
+                    // Before it is said: downloaded again on seeing that, the video would be "Clip (2)" for nothing
+                    giveNamesBack()
+                    finishKeepInCache(id, handle, "Plays in Chaya · couldn't save it as MP4")
+                }
                 return
             }
             beforeSaveFinalize(id)
-            var renameFailed = false
+            var persistFailure = false
             val committed = synchronized(lockOf(id)) {
                 // Nothing was renamed to [target] yet: a file there now is another download's, so only the partial goes.
-                if (currentJob == null || savingAsFile[id] !== currentJob || !currentJob.isActive || !coroutineContext.isActive) {
+                if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING || !coroutineContext.isActive) {
                     partial.delete()
                     return@synchronized false
                 }
                 if (find(id) == null) {
                     partial.delete() // deleted while it was being saved
+                    savingAsFile.remove(id, handle)
                     return@synchronized false
                 }
                 // A sound-only stream is an M4A, not a video.
@@ -2579,7 +2864,9 @@ class DownloadManager(
                 }
                 if (!partial.renameTo(target)) {
                     partial.delete()
-                    renameFailed = true
+                    giveNamesBack()
+                    persistFailure = keepInCacheLocked(id, "Plays in Chaya · couldn't keep the MP4")
+                    savingAsFile.remove(id, handle)
                     return@synchronized false
                 }
                 // Before it shows as saved: the MP4 name was not needed, and nothing is left under it
@@ -2595,57 +2882,89 @@ class DownloadManager(
                         saveNote = if (result.reencoded) "re-encoded to fit MP4" else null,
                     )
                 }
-                savingAsFile.remove(id, currentJob)
+                savingAsFile.remove(id, handle)
                 ok
             }
             if (!committed) {
                 giveNamesBack()
-                if (renameFailed) keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
+                if (persistFailure) persist(id)
                 return
             }
+            committedExporter = activeExporter
         } finally {
             giveNamesBack()
+            synchronized(lockOf(id)) {
+                if (savingAsFile[id] === handle && handle.phase == ExportPhase.RUNNING) {
+                    savingAsFile.remove(id, handle)
+                }
+            }
         }
         // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
         withContext(NonCancellable) {
             persist(id)
-            runCatching { activeExporter.removeCached(id) }
+            runCatching { committedExporter.removeCached(id) }
             launchGalleryExport(id)
         }
     }
 
-    /** Leaves a finished stream in the cache, where it still plays, saying why it is not a file. */
-    private suspend fun keepInCache(id: Long, note: String) {
+    /** Leaves a finished stream in the cache under [lockOf], saying why it is not a file. */
+    private fun keepInCacheLocked(id: Long, note: String): Boolean {
+        val t = find(id) ?: return false
+        val kept = t.copy(
+            state = DownloadState.COMPLETED,
+            step = null,
+            saveNote = note,
+            error = null,
+            updatedAt = System.currentTimeMillis(),
+        )
+        apply(kept)
+        return true
+    }
+
+    /** Atomically records a failed/skipped export in cache if [handle] still owns [id], then persists outside the lock. */
+    private suspend fun finishKeepInCache(id: Long, handle: Saving, note: String) {
         val updated = synchronized(lockOf(id)) {
-            val t = find(id) ?: return@synchronized false
-            val kept = t.copy(
-                state = DownloadState.COMPLETED,
-                step = null,
-                saveNote = note,
-                error = null,
-                updatedAt = System.currentTimeMillis(),
-            )
-            apply(kept)
-            true
+            if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING) return@synchronized false
+            val changed = keepInCacheLocked(id, note)
+            savingAsFile.remove(id, handle)
+            changed
         }
         if (updated) persist(id)
     }
 
     /** Stops a stream being saved as a file, if one is; it stays in the cache, still playable. */
     private fun stopSavingAsFile(id: Long): Boolean {
-        val job = synchronized(lockOf(id)) {
-            savingAsFile.remove(id)?.also { it.cancel() }
-        } ?: return false
-        scope.launch {
-            job.join()
-            val alreadySaved = synchronized(lockOf(id)) {
-                val current = find(id)
-                current == null || (current.state == DownloadState.COMPLETED && current.filePath != null)
-            }
-            if (!alreadySaved) {
-                keepInCache(id, "Plays in Chaya · saving as MP4 was stopped")
+        val stopJob: Job = synchronized(lockOf(id)) {
+            val handle = savingAsFile[id] ?: return false
+            when (handle.phase) {
+                ExportPhase.STOPPING, ExportPhase.DELETING -> return true
+                ExportPhase.RUNNING -> {
+                    handle.phase = ExportPhase.STOPPING
+                    handle.job?.cancel()
+                    val job = scope.launch(start = CoroutineStart.LAZY) {
+                        handle.job?.join()
+                        val updated = synchronized(lockOf(id)) {
+                            if (savingAsFile[id] !== handle || handle.phase == ExportPhase.DELETING) {
+                                return@synchronized false
+                            }
+                            val current = find(id)
+                            val alreadySaved = current == null || (current.state == DownloadState.COMPLETED && current.filePath != null)
+                            val changed = if (!alreadySaved) {
+                                keepInCacheLocked(id, "Plays in Chaya · saving as MP4 was stopped")
+                            } else {
+                                false
+                            }
+                            savingAsFile.remove(id, handle)
+                            changed
+                        }
+                        if (updated) persist(id)
+                    }
+                    handle.stopJob = job
+                    job
+                }
             }
         }
+        stopJob.start()
         return true
     }
 
@@ -2673,6 +2992,8 @@ class DownloadManager(
             updatedAt = System.currentTimeMillis(),
         )
         refreshedRuns.remove(id)
+        archiveListFreshness.remove(id)
+        archiveDeferredRefusals.remove(id)
         apply(finished)
         return true
     }
@@ -2772,6 +3093,8 @@ class DownloadManager(
             } else {
                 partialBytes(current).coerceAtLeast(current.downloadedBytes)
             }
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             apply(
                 current.copy(
                     state = DownloadState.WAITING_FOR_NETWORK,
@@ -3371,6 +3694,7 @@ class DownloadManager(
         /** An archive keeps its list and fetched files in `<saved file>.items/` until they are packed. */
         private const val ITEMS_SUFFIX = ".items"
         private const val ARCHIVE_LIST = "list.jsonl"
+        private const val ARCHIVE_LIST_REFRESH = "list.jsonl.refresh"
         private const val ARCHIVE_STOP = "stop"
         private const val SKIPPED_SUFFIX = ".gone"
         private const val ZIPPING_SUFFIX = ".zipping"
@@ -3378,7 +3702,7 @@ class DownloadManager(
         const val ARCHIVE_MIME = "application/zip"
 
         /** Answers that mean a file is no longer there, as opposed to a failure worth retrying. */
-        private val GONE_CODES = setOf(403, 404, 410)
+        private val GONE_CODES = setOf(404, 410)
 
         /** An archive asks for a failed file again after 3 s, 15 s and a minute before giving up on it. */
         private val ARCHIVE_RETRY_DELAYS_MILLIS = listOf(3_000L, 15_000L, 60_000L)

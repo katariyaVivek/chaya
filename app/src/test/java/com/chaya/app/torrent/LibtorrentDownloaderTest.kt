@@ -1,6 +1,12 @@
 package com.chaya.app.torrent
 
+import com.chaya.app.download.DownloadError
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
@@ -11,6 +17,8 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -454,5 +462,180 @@ class LibtorrentDownloaderTest {
         } finally {
             downloader.stop(2).join()
         }
+    }
+
+    @Test
+    fun `second stop while winding down returns the same live job and waits for handle removal`() = runBlocking {
+        val film = file("Film.mp4", 1_500_000)
+        val sharer = share(film, bytesASecond = 400_000)
+        val folder = temp.newFolder()
+        val heard = Heard()
+        val flushing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        downloader.beforeShutdownRemove = {
+            flushing.complete(Unit)
+            release.await()
+        }
+
+        downloader.start(1, sharer.magnet, folder, heard)
+        until("metadata is found") { heard.found.isNotEmpty() }
+
+        val firstStop = downloader.stop(1)
+        try {
+            withTimeout(10_000) { flushing.await() }
+
+            val secondStop = downloader.stop(1)
+            assertSame("second stop must return the live winding-down job", firstStop, secondStop)
+            assertFalse("stop job must not be completed before handle removal", secondStop.isCompleted)
+            assertTrue("session must still be online before handle removal", downloader.isOnline)
+
+            val joined = CompletableDeferred<Unit>()
+            val waiter = launch(Dispatchers.Default) {
+                secondStop.join()
+                joined.complete(Unit)
+            }
+            assertFalse("join must not complete while shutdown is still flushing", joined.isCompleted)
+
+            release.complete(Unit)
+            withTimeout(10_000) { joined.await() }
+            waiter.join()
+        } finally {
+            release.complete(Unit)
+            firstStop.join()
+        }
+        assertFalse("session must be offline after stop job completes", downloader.isOnline)
+        assertFalse("listener must not receive a callback after stop", heard.ended.isCompleted)
+    }
+
+    @Test
+    fun `new start after stop waits for the earlier shutdown before running`() = runBlocking {
+        val film = file("Film.mp4", 1_000_000)
+        val sharer = share(film, bytesASecond = 400_000)
+        val folder = temp.newFolder()
+        val first = Heard()
+        val flushing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var shutdowns = 0
+        downloader.beforeShutdownRemove = {
+            if (shutdowns++ == 0) {
+                flushing.complete(Unit)
+                release.await()
+            }
+        }
+
+        downloader.start(1, sharer.magnet, folder, first)
+        until("first run found metadata") { first.found.isNotEmpty() }
+
+        val firstStop = downloader.stop(1)
+        val second = Heard()
+        try {
+            withTimeout(10_000) { flushing.await() }
+
+            downloader.start(1, sharer.magnet, folder, second)
+            val secondStop = downloader.stop(1)
+            assertFalse("stopping a freshly restarted id must still wait for prior shutdown", secondStop.isCompleted)
+
+            release.complete(Unit)
+            withTimeout(10_000) {
+                firstStop.join()
+                secondStop.join()
+            }
+        } finally {
+            release.complete(Unit)
+            firstStop.join()
+        }
+        assertFalse("restarted run cancelled before prior shutdown finished must not report failure", second.ended.isCompleted)
+        assertFalse(downloader.isOnline)
+    }
+
+    @Test
+    fun `stale resume-data alert from cancelled periodic keep cannot satisfy shutdown keep`() = runBlocking {
+        val key = "aa".repeat(20)
+        val periodicSent = CompletableDeferred<Unit>()
+        val periodic = launch(start = CoroutineStart.UNDISPATCHED) {
+            downloader.requestResumeData(key) {
+                periodicSent.complete(Unit)
+            }
+        }
+        withTimeout(10_000) { periodicSent.await() }
+        periodic.cancelAndJoin()
+        assertFalse("cancelled keep must clear awaited entry", downloader.hasAwaited(key))
+
+        val shutdownSent = CompletableDeferred<Unit>()
+        val shutdown = async(start = CoroutineStart.UNDISPATCHED) {
+            downloader.requestResumeData(key) {
+                shutdownSent.complete(Unit)
+            }
+        }
+        withTimeout(10_000) { shutdownSent.await() }
+
+        // Late SAVE_RESUME_DATA alert from the cancelled periodic keep arrives first
+        downloader.onResumeDataAlert(key, "stale-pre-pause".toByteArray())
+        assertFalse("stale periodic alert must not satisfy shutdown keep", shutdown.isCompleted)
+
+        // Post-pause FLUSH_DISK_CACHE alert arrives next
+        val fresh = "fresh-post-pause".toByteArray()
+        downloader.onResumeDataAlert(key, fresh)
+        assertArrayEquals(fresh, withTimeout(10_000) { shutdown.await() })
+        assertFalse("completed keep must leave no awaited entry", downloader.hasAwaited(key))
+    }
+
+    @Test
+    fun `stale SAVE_RESUME_DATA_FAILED and timed-out keep leave awaited clean and isolated`() = runBlocking {
+        val key = "bb".repeat(20)
+        // Timed-out keep clears awaited and its late alert is ignored by the next keep
+        val timedOut = downloader.requestResumeData(key, waitMillis = 0) { }
+        assertNull(timedOut)
+        assertFalse("timed-out keep must clear awaited entry", downloader.hasAwaited(key))
+
+        val nextSent = CompletableDeferred<Unit>()
+        val next = async(start = CoroutineStart.UNDISPATCHED) {
+            downloader.requestResumeData(key) {
+                nextSent.complete(Unit)
+            }
+        }
+        withTimeout(10_000) { nextSent.await() }
+
+        // Late SAVE_RESUME_DATA_FAILED (null bytes) for the timed-out request arrives first
+        downloader.onResumeDataAlert(key, null)
+        assertFalse("stale failure alert must not complete the next keep with null", next.isCompleted)
+
+        val fresh = "fresh-after-timeout".toByteArray()
+        downloader.onResumeDataAlert(key, fresh)
+        assertArrayEquals(fresh, withTimeout(10_000) { next.await() })
+        assertFalse(downloader.hasAwaited(key))
+    }
+
+    @Test
+    fun `unwritable resume file during stop shutdown never calls listener failed and still removes handle`() = runBlocking {
+        val film = file("Film.mp4", 1_000_000)
+        val sharer = share(film, bytesASecond = 400_000)
+        val folder = temp.newFolder()
+        val heard = Heard()
+        downloader.start(1, sharer.magnet, folder, heard)
+        until("metadata is found") { heard.found.isNotEmpty() }
+
+        // Force shutdown keep() to fail with IOException when writing resume.new
+        File(folder, "resume.new").mkdirs()
+
+        downloader.stop(1).join()
+        assertFalse("session must still close when shutdown resume write fails", downloader.isOnline)
+        assertFalse("listener must not receive failed() after stop()", heard.ended.isCompleted)
+    }
+
+    @Test
+    fun `unwritable resume file during storage-full shutdown preserves StorageFull error`() = runBlocking {
+        val sharer = share(file("Film.mp4", 500_000))
+        val folder = temp.newFolder()
+        // Block resume.new before found() throws ENOSPC so shutdown keep() throws IOException
+        File(folder, "resume.new").mkdirs()
+        val heard = Heard(onFound = { throw IOException("No space left on device") })
+
+        downloader.start(1, sharer.magnet, folder, heard)
+        val error = heard.end()
+        assertNotNull("storage-full error must still be reported", error)
+        assertEquals("No space left on device", error?.message)
+        assertEquals(DownloadError.StorageFull, DownloadError.from(error!!))
+        assertFalse("session must still close after storage-full failure", downloader.isOnline)
     }
 }

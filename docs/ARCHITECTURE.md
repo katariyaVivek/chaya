@@ -299,11 +299,18 @@ faster than APKs ship, so the app fetches newer releases itself.
 - **ZIP archives** (`startArchive`) are the fourth kind of task. Like the two-file join, what is
   left is worked out from files in `<name>.items/`: the list (written whole, or not at all), then each
   file not yet fetched, then the ZIP. Pause stops the listing through a stop file and the transfer
-  through the downloader; a file the site no longer has (403/404/410) is skipped and named in
-  `not-saved.txt`. A file that fails on the way is asked for again after 3 s, 15 s and a minute; a
-  connection or server still failing after that fails the archive for a later retry, and any other
-  file still failing is skipped like a gone one, so one bad file never holds up the rest. The card
-  counts files ("40 of 120 files"); those counts are not stored.
+  through the downloader; a file the site no longer has (404/410) is skipped and named in
+  `not-saved.txt`. When a file request is denied (401/403), the archive switches back to
+  `FindingPosts` and relists once per run into a staged list, merging fresh URLs with already-saved
+  and already-gone entries in `list.jsonl` so downloaded media is never re-fetched or dropped if its
+  post disappears. Post-refresh 401/403 refusals are deferred until the fetch pass ends so a pause,
+  cancel, delete, or network drop never leaks `.gone` markers; if zero media files were saved after
+  refresh, the archive keeps `.items/`, fails with `DownloadError.RefusedAgain`, and offers *Try
+  again* (which forces a fresh relist before fetching). A file that fails on the way is asked for
+  again after 3 s, 15 s and a minute; a connection or server still failing after that fails the
+  archive for a later retry, and any other file still failing is skipped like a gone one, so one bad
+  file never holds up the rest. The card counts files ("40 of 120 files"); those counts are not
+  stored.
 - **Torrents** (`startTorrent`, `torrent/`) are the fifth kind, on Android 9 and newer. `LibtorrentDownloader` runs
   libtorrent through libtorrent4j. Its session, which others can reach, exists only while a torrent downloads, and the
   native library is first loaded then, never as the app starts. Files arrive in `<name>.items/files/`, with what is needed

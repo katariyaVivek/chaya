@@ -657,6 +657,65 @@ class SubtitlePipelineCoordinatorTest {
         }
     }
 
+    @Test
+    fun `removing a task from downloads stops active transcription and translation`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(
+                    task(20L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(true, null)),
+                    task(21L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(false, "es")),
+                ),
+            )
+            val speechStates = MutableStateFlow<Map<Long, Making>>(emptyMap())
+            val translationStates = MutableStateFlow<Map<Long, Translating>>(emptyMap())
+            val speechStops = mutableListOf<Long>()
+            val translationStops = mutableListOf<Long>()
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
+                loadSubtitles = { id ->
+                    if (id == 21L) SavedSubtitles("en", listOf(SubtitleLine(0, 1000, "Hello"))) else null
+                },
+                startSpeech = { id, _, _ ->
+                    speechStates.value = speechStates.value + (id to Making.Listening(10))
+                },
+                stopSpeech = { id ->
+                    speechStops += id
+                    speechStates.value = speechStates.value + (id to Making.Idle)
+                },
+                startTranslation = { id, _, to ->
+                    translationStates.value = translationStates.value + (id to Translating.Running(to, "Test", 0, 1))
+                },
+                stopTranslation = { id ->
+                    translationStops += id
+                    translationStates.value = translationStates.value + (id to Translating.Idle)
+                },
+                updatePipeline = { id, transform ->
+                    downloads.value = downloads.value.map { t ->
+                        if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
+                    }
+                },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 10_000L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+            assertEquals(SubtitlePipelineStage.TRANSCRIBING, downloads.value.first { it.id == 20L }.subtitlePipeline?.stage)
+            assertEquals(SubtitlePipelineStage.TRANSLATING, downloads.value.first { it.id == 21L }.subtitlePipeline?.stage)
+
+            downloads.value = emptyList()
+            runCurrent()
+
+            assertEquals(listOf(20L, 21L), speechStops)
+            assertEquals(listOf(20L, 21L), translationStops)
+        }
+    }
+
     // ---- preferredOnPhoneEngine tests ---- //
 
     @Test

@@ -929,6 +929,512 @@ class DownloadManagerArchiveTest {
         assertTrue("live task's .items/ folder must be preserved during restore()", liveFolder.isDirectory)
     }
 
+    @Test
+    fun `expired archive links on 401 and 403 auto-relist once across first run, pause-resume, offline reconnect, and restart`() = runBlocking {
+        for (code in listOf(401, 403)) {
+            verifyAutoRelistRecovery(entryPath = "first run ($code)", httpCode = code) { target, targetLister, _ ->
+                targetLister.entries = listOf("a.jpg" to "https://cdn/old/a", "b.jpg" to "https://cdn/old/b")
+                target.startArchive(request)
+            }
+
+            verifyAutoRelistRecovery(entryPath = "pause and resume ($code)", httpCode = code) { target, targetLister, _ ->
+                val gated = GatedDownloader()
+                val setup = newManager(archiveLister = targetLister, downloader = gated)
+                targetLister.entries = listOf("a.jpg" to "https://cdn/old/a", "b.jpg" to "https://cdn/old/b")
+                setup.restore()
+                setup.startArchive(request)
+                val first = gated.awaitStarts(1)
+                first.finish("https://cdn/old/a".toByteArray())
+                gated.awaitStarts(2)
+                setup.pauseDownload(1)
+                awaitTask(setup) { it.state == DownloadState.PAUSED }
+                setup.drainBackgroundWork()
+
+                target.restore()
+                assertEquals(DownloadState.PAUSED, target.downloads.value.single().state)
+                target.resumeDownload(1)
+            }
+
+            verifyAutoRelistRecovery(entryPath = "offline then reconnected ($code)", httpCode = code) { target, targetLister, monitor ->
+                targetLister.entries = listOf("a.jpg" to "https://cdn/old/a", "b.jpg" to "https://cdn/old/b")
+                monitor.setOnline(false)
+                val firstDone = CompletableDeferred<Unit>()
+                server.answer = { url ->
+                    when {
+                        url == "https://cdn/old/a" -> Result.success(url.toByteArray())
+                        url == "https://cdn/old/b" -> {
+                            firstDone.complete(Unit)
+                            Result.failure(SocketTimeoutException("offline"))
+                        }
+                        else -> Result.success(url.toByteArray())
+                    }
+                }
+                target.startArchive(request)
+                withTimeout(10_000L) { firstDone.await() }
+                awaitTask(target) { it.state == DownloadState.WAITING_FOR_NETWORK }
+
+                // Links expire while offline; reconnecting hits 401/403 and auto-relists once.
+                server.answer = { url ->
+                    if (url.contains("/old/b")) Result.failure(IOException("HTTP $code: Denied"))
+                    else Result.success(url.toByteArray())
+                }
+                monitor.setOnline(true)
+            }
+
+            verifyAutoRelistRecovery(entryPath = "restored after restart ($code)", httpCode = code) { target, targetLister, _ ->
+                val gated = GatedDownloader()
+                val beforeKill = newManager(archiveLister = targetLister, downloader = gated)
+                targetLister.entries = listOf("a.jpg" to "https://cdn/old/a", "b.jpg" to "https://cdn/old/b")
+                beforeKill.restore()
+                beforeKill.startArchive(request)
+                val first = gated.awaitStarts(1)
+                first.finish("https://cdn/old/a".toByteArray())
+                gated.awaitStarts(2)
+                beforeKill.drainBackgroundWork(settleMillis = 0)
+
+                target.restore()
+                assertEquals(DownloadState.PAUSED, target.downloads.value.single().state)
+                target.resumeDownload(1)
+            }
+        }
+    }
+
+    private suspend fun verifyAutoRelistRecovery(
+        entryPath: String,
+        httpCode: Int,
+        drive: suspend (target: DownloadManager, targetLister: FakeLister, monitor: FakeArchiveNetworkMonitor) -> Unit,
+    ) {
+        dao.release()
+        managers.forEach { it.drainBackgroundWork() }
+        managers.clear()
+        db.close()
+        File(context.filesDir, "downloads").deleteRecursively()
+        db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+        rows = db.downloadDao()
+        dao = HoldingArchiveDao(rows)
+        server.asked.clear()
+        server.cookies.clear()
+
+        val monitor = FakeArchiveNetworkMonitor(initialOnline = true)
+        val targetLister = FakeLister()
+        val listCalls = AtomicInteger(0)
+        targetLister.onList = { _, list, _, onFound ->
+            val call = listCalls.incrementAndGet()
+            val items = if (call == 1) {
+                listOf("a.jpg" to "https://cdn/old/a", "b.jpg" to "https://cdn/old/b")
+            } else {
+                listOf("a.jpg" to "https://cdn/fresh/a", "b.jpg" to "https://cdn/fresh/b")
+            }
+            list.writeText(items.joinToString("\n") { (n, u) -> """{"name": "$n", "url": "$u", "http_headers": {}}""" })
+            onFound(items.size)
+            true
+        }
+        server.answer = { url ->
+            if (url == "https://cdn/old/b") Result.failure(IOException("HTTP $httpCode: Access denied"))
+            else Result.success(url.toByteArray())
+        }
+
+        val target = newManager(archiveLister = targetLister, networkMonitor = monitor)
+        if (!entryPath.startsWith("pause") && !entryPath.startsWith("restored")) {
+            target.restore()
+        }
+
+        drive(target, targetLister, monitor)
+        val done = awaitTask(target) { it.state == DownloadState.COMPLETED || it.state == DownloadState.FAILED }
+        assertEquals("[$entryPath] expected COMPLETED, got error=${done.error}", DownloadState.COMPLETED, done.state)
+        assertEquals("[$entryPath] should list initially and relist once", 2, listCalls.get())
+        assertTrue("[$entryPath] fresh URL for b.jpg must be fetched", "https://cdn/fresh/b" in server.asked)
+        assertFalse("[$entryPath] already-saved a.jpg must not be re-fetched", "https://cdn/fresh/a" in server.asked)
+        assertTrue("[$entryPath] browser cookies must never be sent for archive media", server.cookies.all { it == null })
+        assertEquals(
+            "[$entryPath] ZIP must hold both saved files",
+            mapOf("a.jpg" to "https://cdn/old/a", "b.jpg" to "https://cdn/fresh/b"),
+            contents(File(done.filePath!!)),
+        )
+    }
+
+    @Test
+    fun `relist preserves already-saved files and confirmed 404 entries even when their posts disappear from the refreshed list`() = runBlocking {
+        val listCalls = AtomicInteger(0)
+        lister.onList = { _, list, _, onFound ->
+            val items = if (listCalls.incrementAndGet() == 1) {
+                listOf(
+                    "saved.jpg" to "https://cdn/old/saved",
+                    "deleted404.jpg" to "https://cdn/old/deleted404",
+                    "expired.jpg" to "https://cdn/old/expired",
+                )
+            } else {
+                // saved.jpg and deleted404.jpg are gone from the account in the refreshed list.
+                listOf("expired.jpg" to "https://cdn/fresh/expired")
+            }
+            list.writeText(items.joinToString("\n") { (n, u) -> """{"name": "$n", "url": "$u", "http_headers": {}}""" })
+            onFound(items.size)
+            true
+        }
+        server.answer = { url ->
+            when (url) {
+                "https://cdn/old/deleted404" -> Result.failure(IOException("HTTP 404: Not Found"))
+                "https://cdn/old/expired" -> Result.failure(IOException("HTTP 403: Forbidden"))
+                else -> Result.success(url.toByteArray())
+            }
+        }
+        manager.restore()
+
+        manager.startArchive(request)
+        val done = awaitTask { it.state == DownloadState.COMPLETED || it.state == DownloadState.FAILED }
+
+        assertEquals(DownloadState.COMPLETED, done.state)
+        assertEquals(2, listCalls.get())
+        assertEquals(1, server.asked.count { it.endsWith("/saved") })
+        val zip = contents(File(done.filePath!!))
+        assertEquals(setOf("saved.jpg", "expired.jpg", "not-saved.txt"), zip.keys)
+        assertEquals("https://cdn/old/saved", zip["saved.jpg"])
+        assertEquals("https://cdn/fresh/expired", zip["expired.jpg"])
+        assertTrue(zip.getValue("not-saved.txt").contains("deleted404.jpg"))
+    }
+
+    @Test
+    fun `one post still denied after refresh is named in not-saved while other files pack cleanly`() = runBlocking {
+        val listCalls = AtomicInteger(0)
+        lister.onList = { _, list, _, onFound ->
+            val prefix = if (listCalls.incrementAndGet() == 1) "old" else "fresh"
+            val items = listOf(
+                "denied.jpg" to "https://cdn/$prefix/denied",
+                "good.jpg" to "https://cdn/$prefix/good",
+            )
+            list.writeText(items.joinToString("\n") { (n, u) -> """{"name": "$n", "url": "$u", "http_headers": {}}""" })
+            onFound(items.size)
+            true
+        }
+        server.answer = { url ->
+            if (url.endsWith("/denied")) Result.failure(IOException("HTTP 403: Forbidden"))
+            else Result.success(url.toByteArray())
+        }
+        manager.restore()
+
+        manager.startArchive(request)
+        val done = awaitTask { it.state == DownloadState.COMPLETED || it.state == DownloadState.FAILED }
+
+        assertEquals(DownloadState.COMPLETED, done.state)
+        assertEquals("must relist at most once per run", 2, listCalls.get())
+        val zip = contents(File(done.filePath!!))
+        assertEquals(setOf("good.jpg", "not-saved.txt"), zip.keys)
+        assertTrue(zip.getValue("not-saved.txt").contains("denied.jpg"))
+    }
+
+    @Test
+    fun `zero saved media files after refresh fails with RefusedAgain, keeps items, enables Try again, and Try again relists before fetching`() = runBlocking {
+        val listCalls = AtomicInteger(0)
+        lister.onList = { _, list, _, onFound ->
+            val gen = listCalls.incrementAndGet()
+            val items = listOf("a.jpg" to "https://cdn/v$gen/a", "b.jpg" to "https://cdn/v$gen/b")
+            list.writeText(items.joinToString("\n") { (n, u) -> """{"name": "$n", "url": "$u", "http_headers": {}}""" })
+            onFound(items.size)
+            true
+        }
+        server.answer = { url ->
+            if (url.contains("/v3/")) Result.success(url.toByteArray())
+            else Result.failure(IOException("HTTP 401: Unauthorized"))
+        }
+        manager.restore()
+
+        manager.startArchive(request)
+        val failed = awaitTask { it.state == DownloadState.FAILED || it.state == DownloadState.COMPLETED }
+
+        assertEquals(DownloadState.FAILED, failed.state)
+        assertEquals(DownloadError.RefusedAgain, failed.error)
+        assertTrue("RefusedAgain archive must offer Try again", failed.canTryAgain)
+        assertEquals("must relist at most once in the first run", 2, listCalls.get())
+        val itemsFolder = File("${failed.filePath!!}.items")
+        assertTrue(".items/ must be kept on RefusedAgain", itemsFolder.isDirectory)
+        assertFalse("deferred refusals must not leave a.jpg.gone on disk", File(itemsFolder, "a.jpg.gone").exists())
+        assertFalse("deferred refusals must not leave b.jpg.gone on disk", File(itemsFolder, "b.jpg.gone").exists())
+
+        // Try again must relist immediately to v3 without re-requesting stale v2 URLs.
+        val askedBeforeRetry = server.asked.size
+        manager.resumeDownload(failed.id)
+        val done = awaitTask { it.state == DownloadState.COMPLETED }
+
+        assertEquals(3, listCalls.get())
+        val askedAfterRetry = server.asked.drop(askedBeforeRetry)
+        assertEquals(listOf("https://cdn/v3/a", "https://cdn/v3/b"), askedAfterRetry)
+        assertEquals(
+            mapOf("a.jpg" to "https://cdn/v3/a", "b.jpg" to "https://cdn/v3/b"),
+            contents(File(done.filePath!!)),
+        )
+    }
+
+    @Test
+    fun `Try again after a failed relist refreshes list before fetching stale URLs`() = runBlocking {
+        val listCalls = AtomicInteger(0)
+        lister.onList = { _, list, _, onFound ->
+            when (listCalls.incrementAndGet()) {
+                1 -> {
+                    list.writeText("""{"name": "a.jpg", "url": "https://cdn/v1/a", "http_headers": {}}""")
+                    onFound(1)
+                    true
+                }
+                2 -> throw ArchiveListingException("Instagram wants you to sign in again in Chaya's browser", retryable = true)
+                else -> {
+                    list.writeText("""{"name": "a.jpg", "url": "https://cdn/v3/a", "http_headers": {}}""")
+                    onFound(1)
+                    true
+                }
+            }
+        }
+        server.answer = { url ->
+            if (url.contains("/v1/")) Result.failure(IOException("HTTP 403: Forbidden"))
+            else Result.success(url.toByteArray())
+        }
+        manager.restore()
+
+        manager.startArchive(request)
+        val failed = awaitTask { it.state == DownloadState.FAILED }
+        assertTrue(failed.error is DownloadError.Listing)
+        assertTrue(failed.canTryAgain)
+
+        val askedBeforeRetry = server.asked.size
+        manager.resumeDownload(failed.id)
+        val done = awaitTask { it.state == DownloadState.COMPLETED }
+
+        assertEquals(3, listCalls.get())
+        assertEquals(listOf("https://cdn/v3/a"), server.asked.drop(askedBeforeRetry))
+        assertEquals(mapOf("a.jpg" to "https://cdn/v3/a"), contents(File(done.filePath!!)))
+    }
+
+    @Test
+    fun `post-refresh 401 and 403 refusals do not leak gone markers when interrupted by pause or network failure`() = runBlocking {
+        // 1. Interrupted by pause
+        run {
+            val gated = GatedDownloader()
+            val listCalls = AtomicInteger(0)
+            val pauseLister = FakeLister().apply {
+                onList = { _, list, _, onFound ->
+                    val gen = listCalls.incrementAndGet()
+                    val items = listOf("a.jpg" to "https://cdn/v$gen/a", "b.jpg" to "https://cdn/v$gen/b")
+                    list.writeText(items.joinToString("\n") { (n, u) -> """{"name": "$n", "url": "$u", "http_headers": {}}""" })
+                    onFound(items.size)
+                    true
+                }
+            }
+            val mgr = newManager(archiveLister = pauseLister, downloader = gated)
+            mgr.restore()
+            mgr.startArchive(request)
+
+            // v1/a gets 403 -> triggers relist to v2
+            gated.awaitStarts(1).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+            // v2/a gets 403 -> deferred (not written to disk yet), moves on to v2/b
+            gated.awaitStarts(2).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+            gated.awaitStarts(3) // v2/b in flight
+
+            mgr.pauseDownload(1)
+            val paused = awaitTask(mgr) { it.state == DownloadState.PAUSED }
+            val itemsFolder = File("${paused.filePath!!}.items")
+            assertFalse("paused post-refresh refusal must not leak a.jpg.gone", File(itemsFolder, "a.jpg.gone").exists())
+
+            // Resuming retries a.jpg (not skipped!) and finishes cleanly.
+            mgr.resumeDownload(1)
+            val resumedA = gated.awaitStarts(4)
+            assertEquals("https://cdn/v2/a", resumedA.url)
+            resumedA.finish("https://cdn/v2/a".toByteArray())
+            val resumedB = gated.awaitStarts(5)
+            assertEquals("https://cdn/v2/b", resumedB.url)
+            resumedB.finish("https://cdn/v2/b".toByteArray())
+            val done = awaitTask(mgr) { it.state == DownloadState.COMPLETED }
+            assertEquals(setOf("a.jpg", "b.jpg"), contents(File(done.filePath!!)).keys)
+        }
+
+        // 2. Interrupted by transient network failure
+        dao.release()
+        managers.forEach { it.drainBackgroundWork() }
+        managers.clear()
+        db.close()
+        File(context.filesDir, "downloads").deleteRecursively()
+        db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+        rows = db.downloadDao()
+        dao = HoldingArchiveDao(rows)
+        server.asked.clear()
+
+        val listCalls = AtomicInteger(0)
+        lister.onList = { _, list, _, onFound ->
+            val gen = listCalls.incrementAndGet()
+            val items = listOf("a.jpg" to "https://cdn/v$gen/a", "b.jpg" to "https://cdn/v$gen/b")
+            list.writeText(items.joinToString("\n") { (n, u) -> """{"name": "$n", "url": "$u", "http_headers": {}}""" })
+            onFound(items.size)
+            true
+        }
+        server.answer = { url ->
+            when {
+                url.endsWith("/a") -> Result.failure(IOException("HTTP 401: Unauthorized"))
+                url.endsWith("/b") -> Result.failure(SocketTimeoutException("timeout"))
+                else -> Result.success(url.toByteArray())
+            }
+        }
+        manager = newManager()
+        manager.restore()
+        manager.startArchive(request)
+        val failed = awaitTask { it.state == DownloadState.FAILED }
+        assertTrue(failed.error is DownloadError.Network)
+        val itemsFolder = File("${failed.filePath!!}.items")
+        assertFalse("network failure must not leak a.jpg.gone", File(itemsFolder, "a.jpg.gone").exists())
+
+        // On Try again, both files succeed once the server recovers.
+        server.answer = { Result.success(it.toByteArray()) }
+        manager.resumeDownload(failed.id)
+        val done = awaitTask { it.state == DownloadState.COMPLETED }
+        assertEquals(setOf("a.jpg", "b.jpg"), contents(File(done.filePath!!)).keys)
+    }
+
+    @Test
+    fun `pause, cancel, and delete during an automatic relist stop cleanly, discard staged output, and leave no orphans`() = runBlocking {
+        // 1. Pause during relist: stop file created, staged output discarded, original list.jsonl and .items/ kept.
+        run {
+            val relistEntered = CompletableDeferred<Pair<File, File>>()
+            val allowRelistExit = CompletableDeferred<Unit>()
+            val listCalls = AtomicInteger(0)
+            lister.onList = { _, list, stop, onFound ->
+                if (listCalls.incrementAndGet() == 1) {
+                    list.writeText("""{"name": "a.jpg", "url": "https://cdn/old/a", "http_headers": {}}""")
+                    onFound(1)
+                    true
+                } else {
+                    relistEntered.complete(list to stop)
+                    allowRelistExit.await()
+                    // Even if the lister wrote a staged file right before exiting, pause must discard it.
+                    list.writeText("""{"name": "a.jpg", "url": "https://cdn/stale/a", "http_headers": {}}""")
+                    true
+                }
+            }
+            server.answer = { url ->
+                if (url.contains("/old/")) Result.failure(IOException("HTTP 403: Forbidden"))
+                else Result.success(url.toByteArray())
+            }
+            manager.restore()
+            manager.startArchive(request)
+
+            val (stagedFile, stopFile) = withTimeout(10_000L) { relistEntered.await() }
+            val task = awaitTask { it.step is DownloadStep.FindingPosts && listCalls.get() == 2 }
+            manager.pauseDownload(task.id)
+            awaitTask { it.state == DownloadState.PAUSED }
+            assertTrue("stop file must be created on pause during relist", stopFile.exists())
+            allowRelistExit.complete(Unit)
+            lister.awaitReturned(2)
+            withTimeout(10_000L) {
+                while (stagedFile.exists()) delay(10)
+            }
+            val itemsFolder = File("${task.filePath!!}.items")
+            assertTrue(".items/ must stay on pause", itemsFolder.isDirectory)
+            assertFalse("staged refresh file must be discarded on pause", stagedFile.exists())
+            assertTrue(
+                "original list.jsonl must remain intact after paused relist",
+                File(itemsFolder, "list.jsonl").readText().contains("https://cdn/old/a"),
+            )
+        }
+
+        // 2. Cancel during relist: stop file created, staged output discarded, state stays CANCELLED.
+        run {
+            dao.release()
+            managers.forEach { it.drainBackgroundWork() }
+            managers.clear()
+            db.close()
+            File(context.filesDir, "downloads").deleteRecursively()
+            db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+            rows = db.downloadDao()
+            dao = HoldingArchiveDao(rows)
+            server.asked.clear()
+
+            val relistEntered = CompletableDeferred<Pair<File, File>>()
+            val allowRelistExit = CompletableDeferred<Unit>()
+            val listCalls = AtomicInteger(0)
+            val cancelLister = FakeLister().apply {
+                onList = { _, list, stop, onFound ->
+                    if (listCalls.incrementAndGet() == 1) {
+                        list.writeText("""{"name": "a.jpg", "url": "https://cdn/old/a", "http_headers": {}}""")
+                        onFound(1)
+                        true
+                    } else {
+                        relistEntered.complete(list to stop)
+                        allowRelistExit.await()
+                        list.writeText("""{"name": "a.jpg", "url": "https://cdn/stale/a", "http_headers": {}}""")
+                        true
+                    }
+                }
+            }
+            server.answer = { Result.failure(IOException("HTTP 401: Unauthorized")) }
+            val mgr = newManager(archiveLister = cancelLister)
+            mgr.restore()
+            mgr.startArchive(request)
+
+            val (stagedFile, stopFile) = withTimeout(10_000L) { relistEntered.await() }
+            val task = awaitTask(mgr) { it.step is DownloadStep.FindingPosts && listCalls.get() == 2 }
+            mgr.cancelDownload(task.id)
+            awaitTask(mgr) { it.state == DownloadState.CANCELLED }
+            assertTrue("stop file must be created on cancel during relist", stopFile.exists())
+            allowRelistExit.complete(Unit)
+            cancelLister.awaitReturned(2)
+            withTimeout(10_000L) {
+                while (stagedFile.exists()) delay(10)
+            }
+            assertEquals(DownloadState.CANCELLED, mgr.downloads.value.single().state)
+            assertFalse("staged refresh file must be discarded on cancel", stagedFile.exists())
+        }
+
+        // 3. Delete during relist: stop file stays until relist exits, then .items/ is deleted.
+        dao.release()
+        managers.forEach { it.drainBackgroundWork() }
+        managers.clear()
+        db.close()
+        File(context.filesDir, "downloads").deleteRecursively()
+        db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+        rows = db.downloadDao()
+        dao = HoldingArchiveDao(rows)
+        server.asked.clear()
+
+        val relistEntered = CompletableDeferred<File>()
+        val allowCheckStop = CompletableDeferred<Unit>()
+        val stopObserved = CompletableDeferred<Boolean>()
+        val allowExit = CompletableDeferred<Unit>()
+        val listCalls = AtomicInteger(0)
+        val deleteLister = FakeLister().apply {
+            onList = { _, list, stop, onFound ->
+                if (listCalls.incrementAndGet() == 1) {
+                    list.writeText("""{"name": "a.jpg", "url": "https://cdn/old/a", "http_headers": {}}""")
+                    onFound(1)
+                    true
+                } else {
+                    relistEntered.complete(stop)
+                    allowCheckStop.await()
+                    stopObserved.complete(stop.exists())
+                    allowExit.await()
+                    true
+                }
+            }
+        }
+        server.answer = { Result.failure(IOException("HTTP 403: Forbidden")) }
+        val mgr = newManager(archiveLister = deleteLister)
+        mgr.restore()
+        mgr.startArchive(request)
+
+        val stopFile = withTimeout(10_000L) { relistEntered.await() }
+        val deletedTask = mgr.downloads.value.single()
+        val deletedFolder = File("${deletedTask.filePath!!}.items")
+        assertEquals(deletedFolder, stopFile.parentFile)
+
+        mgr.deleteTask(deletedTask.id)
+        withTimeout(10_000L) {
+            while (mgr.downloads.value.isNotEmpty() || rows.getById(deletedTask.id) != null) delay(10)
+        }
+        allowCheckStop.complete(Unit)
+        assertTrue("stop file must stay intact while relist is exiting", withTimeout(10_000L) { stopObserved.await() })
+        assertTrue(".items/ must stay intact until relist exits", deletedFolder.isDirectory)
+
+        allowExit.complete(Unit)
+        withTimeout(10_000L) {
+            while (deletedFolder.exists()) delay(10)
+        }
+        assertFalse(".items/ must be deleted once relist exits", deletedFolder.exists())
+    }
+
     // ---- helpers ---- //
 
     private fun contents(zip: File): Map<String, String> = ZipFile(zip).use { file ->
