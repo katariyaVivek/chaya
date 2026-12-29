@@ -1099,6 +1099,8 @@ class DownloadManager(
         // One step, so a join, MP4 finalization, or gallery export ending in between cannot commit or see its files
         // gone while its run still goes on.
         var activeListing: Listing? = null
+        var activeJoin: Job? = null
+        var activePack: Job? = null
         val current = synchronized(lockOf(id)) {
             savingAsFile.remove(id)?.cancel()
             trackSets.merge(id, 1L, Long::plus)
@@ -1113,6 +1115,8 @@ class DownloadManager(
             // Its name stays taken until its files are gone: a new download given the name would lose its file to them.
             latest?.filePath?.takeUnless { latest.isTorrent }?.let(::keepNameReserved)
             _downloads.update { list -> list.filterNot { it.id == id } }
+            activeJoin = joins[id]?.job
+            activePack = packs[id]?.job
             if (latest != null && latest.isArchive) {
                 listing[id]?.let { active ->
                     activeListing = active
@@ -1125,7 +1129,7 @@ class DownloadManager(
             latest
         }
         if (current != null && current.isTorrent) {
-            deleteTorrent(current)
+            deleteTorrent(current, activePack)
             return
         }
         if (current != null && current.isArchive) {
@@ -1150,6 +1154,8 @@ class DownloadManager(
                 current?.exportedUri?.let { u -> galleryExporter.delete(u) }
                 // A writer still closing can put a file back; once it has gone, nothing does.
                 downloader.awaitIdle(id)
+                activeJoin?.join()
+                activePack?.join()
                 if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
             } finally {
                 val releaseNow = if (activeListing != null) {
@@ -1180,7 +1186,7 @@ class DownloadManager(
      * Stops torrent [t] and deletes its files; one file of a torrent that is whole is deleted alone, and the folder with
      * the last of them.
      */
-    private fun deleteTorrent(t: DownloadTask) {
+    private fun deleteTorrent(t: DownloadTask, activePack: Job? = null) {
         val folder = torrentFolder(t)
         val stopped = torrents?.stop(t.id)
         t.exportedUri?.let(galleryExporter::delete)
@@ -1189,6 +1195,7 @@ class DownloadManager(
             rowWrites.withLock { dao.delete(t.id) }
             // What it still has in memory is written as it stops
             stopped?.join()
+            activePack?.join()
             if (t.state == DownloadState.COMPLETED) t.filePath?.let { File(it).delete() }
             val others = _downloads.value.any { it.filePath?.startsWith("${folder.path}/") == true }
             if (!others) folder.deleteRecursively()
@@ -1976,7 +1983,7 @@ class DownloadManager(
      * and the run that last asked for it ([askedBy]), whose result it is. Both, and its place in [joins], change only
      * under the download's lock.
      */
-    private class Join(val tracks: Long, var askedBy: Long)
+    private class Join(val tracks: Long, var askedBy: Long, var job: Job? = null)
 
     /** The join under way for each download, so a resume asks the running one rather than starting a second. */
     private val joins = ConcurrentHashMap<Long, Join>()
@@ -2005,16 +2012,24 @@ class DownloadManager(
             }
             val join = Join(trackSetOf(id), runOf(id))
             joins[id] = join
-            scope.launch { joinNow(id, join, picture, sound) }
+            join.job = scope.launch { joinNow(id, join, picture, sound) }
         }
     }
 
+    @VisibleForTesting
+    internal var beforeJoinStart: (Long) -> Unit = {}
+
     private suspend fun joinNow(id: Long, join: Join, picture: File, sound: File) {
-        val output = find(id)?.filePath?.let(::File)
-        if (output == null) {
-            synchronized(lockOf(id)) { joins.remove(id, join) }
-            return
-        }
+        beforeJoinStart(id)
+        val output = synchronized(lockOf(id)) {
+            val current = stillRunning(id, join.askedBy) && trackSetOf(id) == join.tracks
+            val file = if (current) find(id)?.filePath?.let(::File) else null
+            if (file == null) {
+                joins.remove(id, join)
+                if (stillRunning(id, join.askedBy) && trackSetOf(id) != join.tracks) runTracks(id)
+            }
+            file
+        } ?: return
         val joined = File("${output.path}$JOINING_SUFFIX")
         val container = JoinContainer.forFile(output)
         val failure = try {
@@ -2368,7 +2383,7 @@ class DownloadManager(
      * A ZIP pack of an archive under way: the run that last asked for it ([askedBy]), whose result it is.
      * Read, updated, and its place in [packs] changed only under [lockOf] for that archive.
      */
-    private class Pack(var askedBy: Long)
+    private class Pack(var askedBy: Long, var job: Job? = null)
 
     /** The ZIP pack under way for each archive, so a resume adopts the running one rather than starting a second. */
     private val packs = ConcurrentHashMap<Long, Pack>()
@@ -2389,17 +2404,22 @@ class DownloadManager(
             }
             val pack = Pack(askedBy = run)
             packs[id] = pack
-            scope.launch { packNow(id, pack, folder, names, into) }
+            pack.job = scope.launch { packNow(id, pack, folder, names, into) }
         }
     }
 
+    @VisibleForTesting
+    internal var beforeArchivePackStart: (Long) -> Unit = {}
+
     private suspend fun packNow(id: Long, pack: Pack, folder: File, names: List<String>, into: File?) {
+        beforeArchivePackStart(id)
         val output = synchronized(lockOf(id)) {
             val file = if (stillRunning(id, pack.askedBy)) into ?: find(id)?.filePath?.let(::File) else null
             if (file == null) packs.remove(id, pack)
             file
         } ?: return
         val packing = File("${output.path}$ZIPPING_SUFFIX")
+        var stoppedEarly = false
         val failure = try {
             ZipOutputStream(packing.outputStream().buffered()).use { zip ->
                 onArchivePackWriting(id)
@@ -2407,6 +2427,10 @@ class DownloadManager(
                 zip.setLevel(Deflater.NO_COMPRESSION)
                 val missing = mutableListOf<String>()
                 for (name in names) {
+                    if (!synchronized(lockOf(id)) { stillRunning(id, pack.askedBy) }) {
+                        stoppedEarly = true
+                        break
+                    }
                     val file = File(folder, name)
                     if (!file.exists()) {
                         missing += name
@@ -2416,13 +2440,17 @@ class DownloadManager(
                     file.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
-                if (missing.isNotEmpty()) {
-                    zip.putNextEntry(ZipEntry(NOT_SAVED_NOTE))
-                    zip.write(
-                        ("Chaya couldn't save these: the site no longer had them, or would not send them.\n\n" +
-                            missing.joinToString("\n") + "\n").toByteArray()
-                    )
-                    zip.closeEntry()
+                if (!stoppedEarly && missing.isNotEmpty()) {
+                    if (!synchronized(lockOf(id)) { stillRunning(id, pack.askedBy) }) {
+                        stoppedEarly = true
+                    } else {
+                        zip.putNextEntry(ZipEntry(NOT_SAVED_NOTE))
+                        zip.write(
+                            ("Chaya couldn't save these: the site no longer had them, or would not send them.\n\n" +
+                                missing.joinToString("\n") + "\n").toByteArray()
+                        )
+                        zip.closeEntry()
+                    }
                 }
             }
             null
@@ -2438,6 +2466,11 @@ class DownloadManager(
             when {
                 !stillRunning(id, pack.askedBy) -> {
                     packing.delete()
+                    false
+                }
+                stoppedEarly -> {
+                    packing.delete()
+                    packArchive(id, pack.askedBy, folder, names, into)
                     false
                 }
                 failure != null -> {
