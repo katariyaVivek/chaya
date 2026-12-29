@@ -37,6 +37,7 @@ class DownloadsViewModel @JvmOverloads constructor(
     application: Application,
     private val undoTimeoutMs: Long = UNDO_TIMEOUT_MS,
     private val deleteAction: ((Long) -> Unit)? = null,
+    private val stopPipelineAction: ((Long) -> Unit)? = null,
 ) : AndroidViewModel(application) {
     private val app: ChayaApplication get() = getApplication()
 
@@ -87,7 +88,14 @@ class DownloadsViewModel @JvmOverloads constructor(
             it(id)
             return
         }
-        downloads.value.firstOrNull { it.id == id }?.let(files::forget)
+        val task = downloads.value.firstOrNull { it.id == id }
+        if (task?.subtitlePipeline != null ||
+            speechStates.value[id]?.isWorking == true ||
+            translationStates.value[id] is Translating.Running
+        ) {
+            stopPipelineAction?.invoke(id) ?: app.subtitlePipelineCoordinator.stop(id)
+        }
+        task?.let(files::forget)
         app.playbackPositions.forget(id)
         manager.deleteTask(id)
     }

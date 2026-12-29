@@ -98,6 +98,11 @@ class SubtitlePipelineCoordinator(
         if (!started.add(1)) return
         scope.launch {
             downloads.collect { tasks ->
+                val present = tasks.mapTo(HashSet()) { it.id }
+                val removed = (speechWorking + translationWorking).filter { it !in present }
+                for (id in removed) {
+                    stop(id)
+                }
                 for (task in tasks) {
                     maybeAdvance(task)
                 }
