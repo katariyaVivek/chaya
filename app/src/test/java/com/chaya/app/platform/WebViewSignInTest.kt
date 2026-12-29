@@ -1,6 +1,11 @@
 package com.chaya.app.platform
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.webkit.CookieManager
+import com.chaya.app.ChayaApplication
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +18,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 
 class NetscapeCookiesTest {
 
@@ -115,5 +122,133 @@ class WebViewSignInTest {
         val second = signIn().cookieFile(Platform.INSTAGRAM)!!.also { files += it }
 
         assertTrue(first.path != second.path)
+    }
+
+    @Test
+    fun `cookieFile creates the signin folder and cookie file with owner-only POSIX permissions`() {
+        CookieManager.getInstance().setCookie("https://www.instagram.com", "sessionid=abc")
+
+        val file = signIn().cookieFile(Platform.INSTAGRAM)!!.also { files += it }
+
+        assertEquals(
+            PosixFilePermissions.fromString("rw-------"),
+            Files.getPosixFilePermissions(file.toPath()),
+        )
+        assertEquals(
+            PosixFilePermissions.fromString("rwx------"),
+            Files.getPosixFilePermissions(file.parentFile!!.toPath()),
+        )
+    }
+
+    @Test
+    fun `clearStaleCookieFiles deletes orphaned files in signin and leaves sibling cache folders intact`() {
+        val cacheDir = Files.createTempDirectory("chaya-signin-sweep-test").toFile()
+        try {
+            val signinDir = File(cacheDir, WebViewSignIn.SIGNIN_DIR).apply { mkdirs() }
+            val stale1 = File(signinDir, "cookies-old-1.txt").apply { writeText("stale1") }
+            val stale2 = File(signinDir, "cookies-old-2.txt").apply { writeText("stale2") }
+            val ytdlp = File(File(cacheDir, "yt-dlp").apply { mkdirs() }, "cache.json").apply { writeText("{}") }
+            val clips = File(File(cacheDir, "clips").apply { mkdirs() }, "clip.mp4").apply { writeText("mp4") }
+            val media3 = File(File(cacheDir, "media3-cache").apply { mkdirs() }, "seg.ts").apply { writeText("ts") }
+            val topLevel = File(cacheDir, "other.tmp").apply { writeText("keep") }
+
+            WebViewSignIn.clearStaleCookieFiles(cacheDir)
+
+            assertFalse(stale1.exists())
+            assertFalse(stale2.exists())
+            assertTrue(ytdlp.exists())
+            assertTrue(clips.exists())
+            assertTrue(media3.exists())
+            assertTrue(topLevel.exists())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `clearStaleCookieFiles tolerates a missing signin folder`() {
+        val cacheDir = Files.createTempDirectory("chaya-signin-missing-test").toFile()
+        try {
+            val signinDir = File(cacheDir, WebViewSignIn.SIGNIN_DIR)
+            assertFalse(signinDir.exists())
+
+            WebViewSignIn.clearStaleCookieFiles(cacheDir)
+
+            assertFalse(signinDir.exists())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `clearStaleCookieFiles does not delete a cookie file created by a running lookup`() {
+        CookieManager.getInstance().setCookie("https://www.instagram.com", "sessionid=live")
+        val cacheDir = RuntimeEnvironment.getApplication().cacheDir
+        val live = signIn().cookieFile(Platform.INSTAGRAM)!!.also { files += it }
+        val orphaned = File(File(cacheDir, WebViewSignIn.SIGNIN_DIR), "cookies-orphaned.txt").apply {
+            writeText("stale")
+        }
+
+        try {
+            WebViewSignIn.clearStaleCookieFiles(cacheDir)
+
+            assertFalse("orphaned cookie file must be deleted", orphaned.exists())
+            assertTrue("in-flight cookie file must not be deleted", live.exists())
+            assertTrue("sessionid\tlive" in live.readText())
+        } finally {
+            orphaned.delete()
+        }
+    }
+
+    @Test
+    fun `clearStaleCookieFiles does not follow symlinks outside signin folder`() {
+        val cacheDir = Files.createTempDirectory("chaya-signin-symlink-test").toFile()
+        try {
+            val signinDir = File(cacheDir, WebViewSignIn.SIGNIN_DIR).apply { mkdirs() }
+            val outside = File(cacheDir, "outside.txt").apply { writeText("important") }
+            val link = File(signinDir, "cookies-link.txt").toPath()
+            Files.createSymbolicLink(link, outside.toPath())
+
+            WebViewSignIn.clearStaleCookieFiles(cacheDir)
+
+            assertFalse("symlink inside signin should be removed", Files.exists(link))
+            assertTrue("target outside signin must remain intact", outside.exists())
+            assertEquals("important", outside.readText())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ChayaApplication onCreate sweeps pre-existing orphaned cookie files before restore completes`() {
+        val defaultApp = RuntimeEnvironment.getApplication() as ChayaApplication
+        defaultApp.onTerminate()
+
+        val cacheDir = defaultApp.cacheDir
+        val signinDir = File(cacheDir, WebViewSignIn.SIGNIN_DIR).apply { mkdirs() }
+        val orphaned = File(signinDir, "cookies-orphaned.txt").apply {
+            writeText("# Netscape HTTP Cookie File\n")
+        }
+        val siblingDir = File(cacheDir, "yt-dlp").apply { mkdirs() }
+        val siblingFile = File(siblingDir, "keep.txt").apply { writeText("keep") }
+
+        val freshApp = ChayaApplication()
+        val attach = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+        attach.isAccessible = true
+        attach.invoke(freshApp, defaultApp.baseContext)
+
+        try {
+            freshApp.onCreate()
+            runBlocking { freshApp.downloadManager.restored.first { it } }
+
+            assertFalse("orphaned cookie file must be deleted on startup", orphaned.exists())
+            assertTrue("sibling cache folder must stay intact", siblingFile.exists())
+            assertEquals("keep", siblingFile.readText())
+        } finally {
+            freshApp.onTerminate()
+            orphaned.delete()
+            siblingFile.delete()
+            siblingDir.delete()
+        }
     }
 }
