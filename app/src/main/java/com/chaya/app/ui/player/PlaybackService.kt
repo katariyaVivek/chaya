@@ -46,8 +46,9 @@ import kotlinx.coroutines.withContext
  * notification and lock-screen controls, handles audio focus and headphones unplugging, persists
  * [PlaybackPositions], and runs [SleepTimer] countdowns reliably with the screen off.
  *
- * Security: external controllers (SystemUI, Bluetooth, other apps) can only control transport on
- * what Chaya is already playing; they cannot set/add media items or invoke Chaya's custom commands.
+ * Security: only controllers Android trusts with media (SystemUI, Bluetooth, apps with notification access) can
+ * connect from outside, and only control transport on what Chaya is already playing; they cannot set/add media
+ * items or invoke Chaya's custom commands. Any other app is refused, so it cannot read what is playing.
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -113,8 +114,13 @@ class PlaybackService : MediaSessionService() {
                     .setAvailablePlayerCommands(defaultResult.availablePlayerCommands)
                     .build()
             }
-            // External controllers (SystemUI, Bluetooth, other apps) may control transport on the
-            // active session, but can never hand Chaya new media items or invoke custom commands.
+            // The service is exported, so any installed app can ask. One the person gave no media or notification
+            // access to is refused: what they watch, and how far they got, is not its business.
+            if (!controller.isTrusted && !session.isMediaNotificationController(controller)) {
+                return MediaSession.ConnectionResult.reject()
+            }
+            // Trusted controllers (SystemUI, Bluetooth, a watch app with notification access) may control transport
+            // on the active session, but can never hand Chaya new media items or invoke custom commands.
             val playerCommands = defaultResult.availablePlayerCommands
                 .buildUpon()
                 .remove(Player.COMMAND_SET_MEDIA_ITEM)

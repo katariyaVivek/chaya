@@ -101,9 +101,13 @@ class PlaybackServiceTest {
             every { connectionHints } returns Bundle.EMPTY
         }
 
-    private fun externalControllerInfo(pkg: String = "com.evil.other"): MediaSession.ControllerInfo =
+    private fun externalControllerInfo(
+        pkg: String = "com.evil.other",
+        trusted: Boolean = true,
+    ): MediaSession.ControllerInfo =
         mockk<MediaSession.ControllerInfo>(relaxed = true) {
             every { packageName } returns pkg
+            every { isTrusted } returns trusted
             every { uid } returns Process.myUid() + 99
             every { connectionHints } returns Bundle.EMPTY
         }
@@ -203,6 +207,16 @@ class PlaybackServiceTest {
         assertEquals(42L, intent.getLongExtra(OpenedDownloads.EXTRA_DOWNLOAD_ID, -1L))
         assertTrue((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
         assertTrue((intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)
+    }
+
+    @Test
+    fun `an app without media or notification access cannot connect`() {
+        withPlaybackService { service ->
+            val session = service.onGetSession(ownControllerInfo())!!
+            val stranger = service.sessionCallback.onConnect(session, externalControllerInfo(trusted = false))
+            assertFalse(stranger.isAccepted)
+            assertTrue(service.sessionCallback.onConnect(session, externalControllerInfo(trusted = true)).isAccepted)
+        }
     }
 
     @Test

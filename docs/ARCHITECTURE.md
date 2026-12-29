@@ -362,7 +362,8 @@ faster than APKs ship, so the app fetches newer releases itself.
   and lock-screen / notification controls stay live. `PlayerScreen` connects through `MediaController` and does not
   pause on `ON_PAUSE`; explicitly leaving the player with Back or Close stops `PlaybackService` so sound never plays
   with no way to stop it, and `onTaskRemoved` stops the service when paused or idle while keeping active playback alive.
-  External controllers (SystemUI, Bluetooth, other apps) can only control transport on the active session: `onConnect`
+  `onConnect` refuses an app Android does not trust with media (no media control permission, no notification access).
+  Trusted external controllers (SystemUI, Bluetooth) can only control transport on the active session: `onConnect`
   strips `COMMAND_SET_MEDIA_ITEM` / `COMMAND_CHANGE_MEDIA_ITEMS` and custom commands, `onAddMediaItems` and
   `onSetMediaItems` reject arbitrary URIs, and `PlaybackService` only loads saved downloads by task id from
   `DownloadManager` (a file from the file, a stream still only in Media3's cache through `DefaultMediaSourceFactory`,
