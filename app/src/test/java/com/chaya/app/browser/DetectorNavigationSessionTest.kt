@@ -337,7 +337,7 @@ class DetectorNavigationSessionTest {
         val files = pageDownloads.single().files
 
         // A <a download="Clip.mp4"> link to another site: WebView navigates to it, then finds that it is a file.
-        files.heardFrom("""{"t":"offer","id":1,"url":"$file","name":"Clip.mp4","size":-1}""", page, isMainFrame = true) {}
+        files.heardFrom("""{"t":"offer","id":1,"url":"$file","name":"Clip.mp4","size":-1}""", page) {}
         val request = mockk<WebResourceRequest>(relaxed = true) {
             every { isForMainFrame } returns true
             every { this@mockk.url } returns Uri.parse(file)

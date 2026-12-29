@@ -1745,8 +1745,8 @@ internal fun createChayaWebView(
             WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
         ) {
             runCatching {
-                WebViewCompat.addWebMessageListener(this, PageFiles.LISTENER, setOf("*")) { _, message, sourceOrigin, isMainFrame, reply ->
-                    pageFiles.heardFrom(message.data.orEmpty(), sourceOrigin.toString(), isMainFrame) { reply.postMessage(it) }
+                WebViewCompat.addWebMessageListener(this, PageFiles.LISTENER, setOf("*")) { _, message, sourceOrigin, _, reply ->
+                    pageFiles.heardFrom(message.data.orEmpty(), sourceOrigin.toString()) { reply.postMessage(it) }
                 }
                 WebViewCompat.addDocumentStartJavaScript(this, pageFilesJs, setOf("*"))
             }

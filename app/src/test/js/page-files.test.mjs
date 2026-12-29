@@ -97,7 +97,8 @@ test('a data: address is not repeated whole', () => {
   assert.equal(p.said[0].url, `${address.slice(0, 1000)}#${address.length}`);
 });
 
-test('a subframe does not hook URLs or post offers to ChayaFiles', () => {
+/** The script run in a frame whose window.top is `top`: what it said, and whether it took over URL. */
+function inFrame(top) {
   const said = [];
   const listeners = [];
   class EventTarget { dispatchEvent() { return true; } }
@@ -109,7 +110,7 @@ test('a subframe does not hook URLs or post offers to ChayaFiles', () => {
   const createObjectURL = () => 'blob:https://frame.example/1';
   const URL = { createObjectURL, revokeObjectURL: () => undefined };
   const window = {
-    top: {},
+    top,
     ChayaFiles: { postMessage: (text) => said.push(JSON.parse(text)) },
     FileReader: class {},
     setTimeout: () => 0,
@@ -117,8 +118,17 @@ test('a subframe does not hook URLs or post offers to ChayaFiles', () => {
     addEventListener: (type, listener) => type === 'click' && listeners.push(listener),
   };
   vm.runInNewContext(source, { window, URL, Blob, EventTarget, HTMLElement, HTMLAnchorElement, Map });
-  assert.equal(URL.createObjectURL, createObjectURL);
-  assert.equal(listeners.length, 0);
-  new HTMLAnchorElement('https://cdn.example/f', 'Spoof.apk').click();
-  assert.deepEqual(said, []);
+  new HTMLAnchorElement('https://cdn.example/f', 'Clip.mp4').click();
+  return { said, hooked: URL.createObjectURL !== createObjectURL, listeners: listeners.length };
+}
+
+test('a frame from another site does not hook URLs or post offers to ChayaFiles', () => {
+  const other = { get document() { throw new Error('SecurityError'); } };
+  assert.deepEqual(inFrame(other), { said: [], hooked: false, listeners: 0 });
+});
+
+test("a frame of the page's own site offers its files", () => {
+  const { said, hooked } = inFrame({ document: {} });
+  assert.equal(hooked, true);
+  assert.deepEqual(said.map((s) => s.name), ['Clip.mp4']);
 });

@@ -85,7 +85,7 @@ internal class PageFileNames(
 /**
  * The files one WebView's active top-level page offers: what the script in `chaya_page_files.js` says of a file whose
  * link was clicked, and its bytes when the page made it itself. A page can say anything here, so nothing is asked of
- * it until WebView reports a download of that very address. Only the active main frame's origin may speak here, and
+ * it until WebView reports a download of that very address. Only documents of the page's own origin may speak here, and
  * every navigation clears prior offers and advances the generation so outgoing documents cannot spoof or evict them.
  * Main thread.
  */
@@ -135,11 +135,11 @@ internal class PageFiles {
     }
 
     /**
-     * Accepts a web message [text] only when it comes from the active top-level document ([isMainFrame] is true and
-     * [sourceOrigin] matches [activeOrigin]).
+     * Accepts a web message [text] only when it comes from the active page's own origin ([sourceOrigin] matches
+     * [activeOrigin]). A frame of the page's own origin counts: it can script the page anyway, and a file made in it
+     * can be had from nowhere else. A frame from another site, or a sandboxed one (origin "null"), does not.
      */
-    fun heardFrom(text: String, sourceOrigin: String?, isMainFrame: Boolean, say: (String) -> Unit) {
-        if (!isMainFrame) return
+    fun heardFrom(text: String, sourceOrigin: String?, say: (String) -> Unit) {
         val expected = activeOrigin ?: return
         val actual = originOf(sourceOrigin) ?: return
         if (actual != expected) return
@@ -214,7 +214,7 @@ internal class PageFiles {
     }
 
     companion object {
-        /** The script's name for the app, in the main frame. */
+        /** The script's name for the app, in the page and its own site's frames. */
         const val LISTENER = "ChayaFiles"
         const val PIECE_BYTES = 1024L * 1024
         private const val PIECE_WAIT_MILLIS = 5 * 60_000L

@@ -429,7 +429,6 @@ class BrowserPageDownloadTest {
             heardFrom(
                 """{"t":"offer","id":7,"url":"$blobUrl","name":"Clip.mp4","size":${content.size}}""",
                 sourceOrigin = "https://site.example",
-                isMainFrame = true,
             ) { askText ->
                 val ask = org.json.JSONObject(askText)
                 if (ask.has("at")) {
@@ -437,14 +436,12 @@ class BrowserPageDownloadTest {
                     heardFrom(
                         """{"t":"piece","ask":"${ask.getString("ask")}","data":"$piece"}""",
                         sourceOrigin = "https://site.example",
-                        isMainFrame = true,
                     ) {}
                 }
             }
             heardFrom(
                 """{"t":"offer","id":8,"url":"${server.url("/get/report.pdf")}","name":"Spoof.apk","size":-1}""",
                 sourceOrigin = "https://evil.example",
-                isMainFrame = false,
             ) {}
         }
         val browser = ViewModelProvider(rule.activity)[BrowserViewModel::class.java]
