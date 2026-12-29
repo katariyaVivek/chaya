@@ -189,7 +189,16 @@ class DownloadManager(
 
     /** Guards [reservedPaths] and atomic filename checks; never acquires [lockOf] or suspends. */
     private val fileNameLock = Any()
-    private val reservedPaths = HashSet<String>()
+
+    /**
+     * How many hold each name. A download deleted as it starts is held twice, by its start and by its deletion, and
+     * the start giving its own back must not free the name while the deletion still has files to remove.
+     */
+    private val reservedPaths = HashMap<String, Int>()
+
+    /** Called after one hold on a name is given back; tests wait for a start's here. */
+    @VisibleForTesting
+    internal var afterNameRelease: (String) -> Unit = {}
 
     @VisibleForTesting
     internal val hasStreamDownloader: Boolean get() = streamDownloader != null || engineStreamDownloader != null
@@ -438,7 +447,7 @@ class DownloadManager(
             if (t.isTorrent) claimed.add(torrentFolder(t).absolutePath)
         }
         synchronized(fileNameLock) {
-            reservedPaths.forEach { p -> claimed.add(File("$p$ITEMS_SUFFIX").absolutePath) }
+            reservedPaths.keys.forEach { p -> claimed.add(File("$p$ITEMS_SUFFIX").absolutePath) }
         }
         for (path in candidates) {
             if (path !in claimed) {
@@ -3448,21 +3457,27 @@ class DownloadManager(
             }
             candidate
         }
-        reservedPaths.add(chosen.absolutePath)
+        holdPathLocked(chosen.absolutePath)
         chosen
+    }
+
+    /** Counts one more holder of [path]; each gives back only its own hold. Call it under [fileNameLock]. */
+    private fun holdPathLocked(path: String) {
+        reservedPaths.merge(path, 1, Int::plus)
     }
 
     /** Keeps the name of a download being deleted from new ones, until [releaseReservedPath]. */
     private fun keepNameReserved(path: String) {
         synchronized(fileNameLock) {
-            reservedPaths.add(File(path).absolutePath)
+            holdPathLocked(File(path).absolutePath)
         }
     }
 
     private fun releaseReservedPath(file: File) {
         synchronized(fileNameLock) {
-            reservedPaths.remove(file.absolutePath)
+            reservedPaths.computeIfPresent(file.absolutePath) { _, holds -> (holds - 1).takeIf { it > 0 } }
         }
+        afterNameRelease(file.absolutePath)
     }
 
     private fun isPathOccupiedLocked(candidate: File, claimedPaths: Set<String>): Boolean {

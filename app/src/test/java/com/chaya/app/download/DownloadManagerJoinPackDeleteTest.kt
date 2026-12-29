@@ -1,6 +1,9 @@
 package com.chaya.app.download
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import androidx.room.Room
 import com.chaya.app.ChayaApplication
 import com.chaya.app.database.ChayaDatabase
@@ -84,6 +87,7 @@ class DownloadManagerJoinPackDeleteTest {
         merger: MediaMerger = ControllableMerger(),
         archiveLister: ArchiveLister? = null,
         torrents: TorrentDownloader? = null,
+        context: Context = this.context,
     ): DownloadManager = DownloadManager(
         context = context,
         dao = dao,
@@ -266,6 +270,72 @@ class DownloadManagerJoinPackDeleteTest {
         awaitUntil { manager.downloads.value.size == 2 && manager.downloads.value.all { it.state == DownloadState.COMPLETED } }
         val third = manager.downloads.value.first { it.id != second.id }
         assertEquals(fileName, third.fileName)
+    }
+
+    /** Holds the first start of the download service, which a new download asks for before it gives its name back. */
+    private class HoldingContext(base: Context) : ContextWrapper(base) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        private val starts = AtomicInteger(0)
+
+        override fun startForegroundService(service: Intent): ComponentName {
+            if (starts.incrementAndGet() == 1) {
+                entered.countDown()
+                assertTrue("timed out waiting to release the start", release.await(10, TimeUnit.SECONDS))
+            }
+            return ComponentName(this, DownloadService::class.java)
+        }
+    }
+
+    @Test
+    fun `a download deleted while it is still starting keeps its filename reserved until its join ends`() = runBlocking {
+        val holding = HoldingContext(context)
+        val mergeEntered = CountDownLatch(1)
+        val releaseMerge = CountDownLatch(1)
+        val merger = ControllableMerger()
+        merger.onMerge = { idx, _ ->
+            if (idx == 1) {
+                mergeEntered.countDown()
+                releaseMerge.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val downloader = InstantDownloader()
+        val manager = newManager(downloader = downloader, merger = merger, context = holding)
+        manager.restore()
+        val startGaveNameBack = CountDownLatch(1)
+        manager.afterNameRelease = { startGaveNameBack.countDown() }
+
+        try {
+            val req = twoTrackRequest("Clip.webm", "video/webm", "Clip")
+            manager.startDownload(req)
+            assertTrue("start never asked for the service", holding.entered.await(5, TimeUnit.SECONDS))
+            assertTrue("first join never entered merge", mergeEntered.await(5, TimeUnit.SECONDS))
+            val first = manager.downloads.value.single()
+
+            // Deleted while its start still holds the name; then the start ends, with the join still running.
+            manager.deleteTask(first.id)
+            awaitUntil { dao.getById(first.id) == null && downloader.awaitIdleCount.get() >= 1 }
+            holding.release.countDown()
+            assertTrue("start never gave its name back", startGaveNameBack.await(5, TimeUnit.SECONDS))
+
+            manager.startDownload(req)
+            awaitUntil { manager.downloads.value.singleOrNull()?.state == DownloadState.COMPLETED }
+            val second = manager.downloads.value.single()
+            assertEquals("Clip (2).webm", second.fileName)
+
+            releaseMerge.countDown()
+            manager.drainBackgroundWork()
+            assertEquals("merged-2-WEBM", File(second.filePath!!).readText())
+            assertFalse("deleted task's output must not exist", File(first.filePath!!).exists())
+
+            // Every hold is given back in the end, so the plain name is free again.
+            manager.startDownload(req)
+            awaitUntil { manager.downloads.value.size == 2 && manager.downloads.value.all { it.state == DownloadState.COMPLETED } }
+            assertEquals("Clip.webm", manager.downloads.value.first { it.id != second.id }.fileName)
+        } finally {
+            holding.release.countDown()
+            releaseMerge.countDown()
+        }
     }
 
     // ---- 2. Two-track joinNow: delete before temp file creation (MP4 & WebM) ---- //
