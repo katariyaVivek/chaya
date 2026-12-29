@@ -1685,7 +1685,7 @@ internal fun createChayaWebView(
             activeDetectorSession = null
             bridge.invalidateNavigation()
             interceptor.invalidateNavigation()
-            pageFiles.clear()
+            // Not the files offered: this navigation may turn out to be the download of one. onPageStarted ends those.
             callbacks.onNavigationInvalidated()
         }
 
