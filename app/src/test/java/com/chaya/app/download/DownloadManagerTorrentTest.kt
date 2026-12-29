@@ -14,9 +14,11 @@ import com.chaya.app.torrent.NativeLibrary
 import com.chaya.app.torrent.Sharer
 import com.chaya.app.torrent.TorrentDownloader
 import com.chaya.app.torrent.TorrentException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -495,6 +497,103 @@ class DownloadManagerTorrentTest {
         assertTrue(manager.downloads.value.isEmpty())
         assertTrue(stored().isEmpty())
         assertFalse(run.folder.exists())
+    }
+
+    @Test
+    fun `deleting a torrent after pausing waits for libtorrent shutdown before removing the folder`() = runBlocking {
+        assertDeleteAfterStopWaitsForFlush { manager, taskId ->
+            manager.pauseDownload(taskId)
+        }
+    }
+
+    @Test
+    fun `deleting a torrent after cancelling waits for libtorrent shutdown before removing the folder`() = runBlocking {
+        assertDeleteAfterStopWaitsForFlush { manager, taskId ->
+            manager.cancelDownload(taskId)
+        }
+    }
+
+    @Test
+    fun `deleting a torrent after losing the network waits for libtorrent shutdown before removing the folder`() = runBlocking {
+        assertDeleteAfterStopWaitsForFlush { _, _ ->
+            online.value = false
+        }
+    }
+
+    private suspend fun assertDeleteAfterStopWaitsForFlush(triggerStop: (DownloadManager, Long) -> Unit) {
+        NativeLibrary.load()
+        val film = temp.newFile("StopFlush.mp4").apply { writeBytes(Random(11).nextBytes(1_500_000)) }
+        Sharer(film, bytesASecond = 400_000).use { sharer ->
+            val libtorrent = LibtorrentDownloader(openInternet = false, lookEveryMillis = 20)
+            val flushing = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val manager = manager(libtorrent)
+
+            manager.startTorrent(sharer.magnet)
+            until("torrent starts downloading") {
+                val task = manager.downloads.value.singleOrNull()
+                task != null && task.state == DownloadState.DOWNLOADING && task.totalBytes != null
+            }
+            val task = manager.only()
+            val folder = File("${task.filePath!!}.items")
+            libtorrent.beforeShutdownRemove = {
+                flushing.complete(Unit)
+                release.await()
+                // Simulate libtorrent flushing a file right before handle removal
+                File(TorrentDownloader.filesIn(folder).apply { mkdirs() }, "flushed-on-stop.bin").writeText("data")
+            }
+
+            try {
+                triggerStop(manager, task.id)
+                withTimeout(10_000) { flushing.await() }
+
+                manager.deleteTask(task.id)
+                until("deleted row is gone from database") { runBlocking { stored().isEmpty() } }
+
+                assertFalse(
+                    "second stop() from deleteTorrent must still be awaiting the in-flight shutdown",
+                    libtorrent.stop(task.id).isCompleted,
+                )
+                assertTrue("torrent folder must not be deleted while libtorrent is still flushing", folder.exists())
+            } finally {
+                release.complete(Unit)
+            }
+            until("torrent folder is removed cleanly after shutdown finishes") { !folder.exists() }
+            manager.drainBackgroundWork()
+
+            assertFalse(libtorrent.isOnline)
+            assertTrue(manager.downloads.value.isEmpty())
+            assertTrue(stored().isEmpty())
+        }
+    }
+
+    @Test
+    fun `full disk during torrent metadata check reports StorageFull even when shutdown resume save fails`() = runBlocking {
+        NativeLibrary.load()
+        val film = temp.newFile("TooBig.mp4").apply { writeBytes(Random(19).nextBytes(1_000_000)) }
+        Sharer(film, bytesASecond = 200_000).use { sharer ->
+            // Exact minimum space to start, so any remaining bytes exceed free storage once metadata arrives
+            free = DownloadManager.MIN_FREE_BYTES_TO_START
+            val libtorrent = LibtorrentDownloader(openInternet = false, lookEveryMillis = 20)
+            val blockingResumeWrite = object : TorrentDownloader by libtorrent {
+                override fun start(id: Long, magnet: String, folder: File, listener: TorrentDownloader.Listener) {
+                    // Make shutdown resume.new write fail with IOException to ensure it never masks StorageFull
+                    File(folder, "resume.new").mkdirs()
+                    libtorrent.start(id, magnet, folder, listener)
+                }
+            }
+            val manager = manager(blockingResumeWrite)
+
+            manager.startTorrent(sharer.magnet)
+            until("torrent fails with storage error") {
+                manager.downloads.value.singleOrNull()?.state == DownloadState.FAILED
+            }
+            manager.drainBackgroundWork()
+
+            assertEquals(DownloadError.StorageFull, manager.only().error)
+            assertEquals(DownloadError.StorageFull, stored().single().error)
+            assertFalse(libtorrent.isOnline)
+        }
     }
 
     private companion object {

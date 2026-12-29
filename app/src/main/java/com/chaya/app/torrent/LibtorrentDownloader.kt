@@ -3,13 +3,17 @@ package com.chaya.app.torrent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,23 +64,39 @@ class LibtorrentDownloader(
     private var using = 0
 
     /** Waits for a torrent's resume data, by its infohash; null when the library could not give it. */
-    private val awaited = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
+    private val awaited = HashMap<String, CompletableDeferred<ByteArray?>>()
+
+    /** Earlier in-flight resume-data requests per infohash whose caller cancelled or timed out before their alert arrived. */
+    private val abandoned = HashMap<String, Int>()
 
     /** Whether anyone can reach Chaya as a sharer now. */
     internal val isOnline: Boolean get() = session != null
 
+    /** Test hook invoked during shutdown before [SessionManager.remove] removes the handle. */
+    internal var beforeShutdownRemove: (suspend () -> Unit)? = null
+
+    @OptIn(DelicateCoroutinesApi::class)
     override fun start(id: Long, magnet: String, folder: File, listener: TorrentDownloader.Listener) {
         synchronized(jobs) {
-            val before = jobs[id]
-            jobs[id] = scope.launch {
-                before?.cancelAndJoin()
+            val before = jobs[id]?.also { it.cancel() }
+            val job = scope.launch(start = CoroutineStart.ATOMIC) {
+                if (before != null) {
+                    withContext(NonCancellable) { before.cancelAndJoin() }
+                }
+                currentCoroutineContext().ensureActive()
                 fetch(magnet, folder, listener)
+            }
+            jobs[id] = job
+            job.invokeOnCompletion {
+                synchronized(jobs) {
+                    if (jobs[id] === job) jobs.remove(id)
+                }
             }
         }
     }
 
     override fun stop(id: Long): Job = synchronized(jobs) {
-        jobs.remove(id)?.also { it.cancel() } ?: Job().apply { complete() }
+        jobs[id]?.also { it.cancel() } ?: Job().apply { complete() }
     }
 
     private suspend fun fetch(magnet: String, folder: File, listener: TorrentDownloader.Listener) {
@@ -101,6 +121,7 @@ class LibtorrentDownloader(
 
     private suspend fun download(session: SessionManager, magnet: String, folder: File, listener: TorrentDownloader.Listener) {
         val handle = add(session, magnet, folder)
+        val key = handle.infoHash().toHex()
         try {
             var known = false
             var keptAt = System.nanoTime()
@@ -129,10 +150,20 @@ class LibtorrentDownloader(
                 handle.unsetFlags(TorrentFlags.AUTO_MANAGED)
                 handle.pause()
                 try {
-                    // Also has what is still in memory written to the files
-                    keep(handle, folder)
+                    // Also has what is still in memory written to the files; best-effort so a write error
+                    // never hides the cancellation or failure that ended the download.
+                    try {
+                        keep(handle, folder)
+                    } catch (_: IOException) {
+                        // Resume data is optional: the next run checks the files that are already on disk.
+                    }
+                    beforeShutdownRemove?.invoke()
                 } finally {
                     session.remove(handle)
+                    synchronized(awaited) {
+                        awaited.remove(key)
+                        abandoned.remove(key)
+                    }
                 }
             }
         }
@@ -187,15 +218,63 @@ class LibtorrentDownloader(
     private suspend fun keep(handle: TorrentHandle, folder: File) {
         if (!handle.isValid) return
         val key = handle.infoHash().toHex()
-        val answer = CompletableDeferred<ByteArray?>()
-        awaited[key] = answer
-        handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
-        val bytes = withTimeoutOrNull(ANSWER_WAIT_MILLIS) { answer.await() } ?: return
+        val bytes = requestResumeData(key) {
+            handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
+        } ?: return
         val file = TorrentDownloader.resumeFileIn(folder)
         val writing = File(folder, "resume.new")
-        writing.writeBytes(bytes)
-        if (!writing.renameTo(file)) throw IOException("The torrent's progress couldn't be kept")
+        try {
+            writing.writeBytes(bytes)
+            if (!writing.renameTo(file)) throw IOException("The torrent's progress couldn't be kept")
+        } catch (e: IOException) {
+            if (writing.isFile) writing.delete()
+            throw e
+        }
     }
+
+    internal suspend fun requestResumeData(
+        key: String,
+        waitMillis: Long = ANSWER_WAIT_MILLIS,
+        request: () -> Unit,
+    ): ByteArray? {
+        val answer = CompletableDeferred<ByteArray?>()
+        synchronized(awaited) {
+            awaited[key] = answer
+        }
+        try {
+            request()
+        } catch (t: Throwable) {
+            synchronized(awaited) {
+                if (awaited[key] === answer) awaited.remove(key)
+            }
+            throw t
+        }
+        return try {
+            withTimeoutOrNull(waitMillis) { answer.await() }
+        } finally {
+            synchronized(awaited) {
+                if (awaited[key] === answer) {
+                    awaited.remove(key)
+                    abandoned[key] = (abandoned[key] ?: 0) + 1
+                }
+            }
+        }
+    }
+
+    internal fun onResumeDataAlert(key: String, bytes: ByteArray?) {
+        val target = synchronized(awaited) {
+            val skip = abandoned[key] ?: 0
+            if (skip > 0) {
+                if (skip == 1) abandoned.remove(key) else abandoned[key] = skip - 1
+                null
+            } else {
+                awaited.remove(key)
+            }
+        } ?: return
+        target.complete(bytes)
+    }
+
+    internal fun hasAwaited(key: String): Boolean = synchronized(awaited) { awaited.containsKey(key) }
 
     private val answers = object : AlertListener {
         override fun types(): IntArray = intArrayOf(AlertType.SAVE_RESUME_DATA.swig(), AlertType.SAVE_RESUME_DATA_FAILED.swig())
@@ -203,7 +282,8 @@ class LibtorrentDownloader(
         override fun alert(alert: Alert<*>) {
             val key = (alert as? TorrentAlert<*>)?.handle()?.infoHash()?.toHex() ?: return
             // Read here: the library frees what an alert holds once this returns
-            awaited.remove(key)?.complete((alert as? SaveResumeDataAlert)?.let { AddTorrentParams.writeResumeDataBuf(it.params()) })
+            val bytes = (alert as? SaveResumeDataAlert)?.let { AddTorrentParams.writeResumeDataBuf(it.params()) }
+            onResumeDataAlert(key, bytes)
         }
     }
 
@@ -236,6 +316,10 @@ class LibtorrentDownloader(
         if (--using > 0) return
         session?.stop()
         session = null
+        synchronized(awaited) {
+            awaited.clear()
+            abandoned.clear()
+        }
     }
 
     private fun settings() = SettingsPack().apply {
