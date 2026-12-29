@@ -202,6 +202,17 @@ class DownloadManager(
     /** In-flight site-subtitle fetches keyed by download id, so post-download pipelines can wait for them. */
     private val subtitleFetches = ConcurrentHashMap<Long, Job>()
 
+    /** In-flight chapter writes keyed by download id, so deletion cancels and awaits them. */
+    private val chapterWrites = ConcurrentHashMap<Long, Job>()
+
+    /** Called before a fetched site subtitle is written; tests inject delete races here. */
+    @VisibleForTesting
+    internal var beforeSubtitleWrite: (Long) -> Unit = {}
+
+    /** Called before chapters are written; tests inject delete races here. */
+    @VisibleForTesting
+    internal var beforeChapterWrite: (Long) -> Unit = {}
+
     /** In-flight post-commit gallery exports keyed by download id, so deletion cancels and cleans them up. */
     private val galleryExports = ConcurrentHashMap<Long, Job>()
 
@@ -545,8 +556,6 @@ class DownloadManager(
     ) {
         scope.launch {
             val id = nextId()
-            keepSubtitles(id, subtitles)
-            keepChapters(id, chapters)
             startStream(
                 id = id,
                 media = media,
@@ -555,6 +564,10 @@ class DownloadManager(
                 subtitlePipeline = subtitlePipeline,
                 lookup = lookup,
                 requestHeaders = requestHeaders,
+                beforeStart = {
+                    keepSubtitles(id, subtitles)
+                    keepChapters(id, chapters)
+                },
             )
         }
     }
@@ -566,9 +579,16 @@ class DownloadManager(
     private fun keepSubtitles(id: Long, source: SubtitleSource?) {
         val store = subtitles ?: return
         source ?: return
-        val job = scope.launch { store.save(id, source) }
+        lateinit var job: Job
+        job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            store.save(id, source) {
+                beforeSubtitleWrite(id)
+                synchronized(lockOf(id)) { find(id) != null }
+            }
+        }
         subtitleFetches[id] = job
         job.invokeOnCompletion { subtitleFetches.remove(id, job) }
+        job.start()
     }
 
     /** Waits for any site-subtitle fetch started with download [id] to settle before checking local subtitles. */
@@ -598,7 +618,15 @@ class DownloadManager(
     private fun keepChapters(id: Long, chapters: List<Chapter>) {
         val store = subtitles ?: return
         if (chapters.isEmpty()) return
-        scope.launch(Dispatchers.IO) { store.saveChapters(id, chapters) }
+        lateinit var job: Job
+        job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            beforeChapterWrite(id)
+            if (!synchronized(lockOf(id)) { find(id) != null }) return@launch
+            store.saveChapters(id, chapters)
+        }
+        chapterWrites[id] = job
+        job.invokeOnCompletion { chapterWrites.remove(id, job) }
+        job.start()
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -646,9 +674,11 @@ class DownloadManager(
                 if (freeBytes(saveDir) < needed) {
                     task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull, filePath = null)
                 } else {
-                    storeThenStart(task) { transfer(task) }
-                    keepSubtitles(id, request.subtitles)
-                    keepChapters(id, request.chapters)
+                    storeThenStart(task) {
+                        keepSubtitles(id, request.subtitles)
+                        keepChapters(id, request.chapters)
+                        transfer(task)
+                    }
                     null
                 }
             } finally {
@@ -1080,20 +1110,31 @@ class DownloadManager(
     }
 
     private fun deleteTaskNow(id: Long) {
-        subtitles?.forget(id)
+        var activeSubtitleFetch: Job? = null
+        var activeChapterWrite: Job? = null
         val own = synchronized(lockOf(id)) {
             val found = find(id)?.takeIf { it.isOwn } ?: return@synchronized null
+            activeSubtitleFetch = subtitleFetches.remove(id)?.also { it.cancel() }
+            activeChapterWrite = chapterWrites.remove(id)?.also { it.cancel() }
             speedSamples.remove(id)
             _downloads.update { list -> list.filterNot { it.id == id } }
             found
         }
         if (own != null) {
+            subtitles?.forget(id)
             own.ownUri?.let { u ->
                 runCatching {
                     context.contentResolver.releasePersistableUriPermission(u.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
-            scope.launch { dao.delete(id) }
+            scope.launch {
+                activeSubtitleFetch?.join()
+                activeChapterWrite?.join()
+                if (activeSubtitleFetch != null || activeChapterWrite != null) {
+                    subtitles?.forget(id)
+                }
+                dao.delete(id)
+            }
             return
         }
         // One step, so a join, MP4 finalization, or gallery export ending in between cannot commit or see its files
@@ -1115,6 +1156,8 @@ class DownloadManager(
             archiveListFreshness.remove(id)
             archiveDeferredRefusals.remove(id)
             galleryExports.remove(id)?.cancel()
+            activeSubtitleFetch = subtitleFetches.remove(id)?.also { it.cancel() }
+            activeChapterWrite = chapterWrites.remove(id)?.also { it.cancel() }
             val latest = find(id)
             speedSamples.remove(id)
             // Its name stays taken until its files are gone: a new download given the name would lose its file to them.
@@ -1133,6 +1176,7 @@ class DownloadManager(
             }
             latest
         }
+        subtitles?.forget(id)
         if (current != null && current.isTorrent) {
             deleteTorrent(current, activePack)
             return
@@ -1164,6 +1208,11 @@ class DownloadManager(
                 }
                 activeJoin?.join()
                 activePack?.join()
+                activeSubtitleFetch?.join()
+                activeChapterWrite?.join()
+                if (activeSubtitleFetch != null || activeChapterWrite != null) {
+                    subtitles?.forget(id)
+                }
                 if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
             } finally {
                 val releaseNow = if (activeListing != null) {
@@ -1362,6 +1411,7 @@ class DownloadManager(
         subtitlePipeline: SubtitlePipeline? = null,
         lookup: LookupSource? = null,
         requestHeaders: Map<String, String> = emptyMap(),
+        beforeStart: () -> Unit = {},
     ) {
         val task = DownloadTask(
             id = id,
@@ -1381,6 +1431,7 @@ class DownloadManager(
         val headers = streamHeadersFor(task, fallbackUserAgent = ua)
         val sd = obtainStreamDownloader(task.usesCookieFreeStreamDownloader())
         storeThenStart(task) {
+            beforeStart()
             sd.startStreamDownload(
                 taskId = id,
                 url = task.url,

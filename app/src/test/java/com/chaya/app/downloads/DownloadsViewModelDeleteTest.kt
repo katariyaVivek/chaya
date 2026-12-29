@@ -16,6 +16,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.chaya.app.ChayaApplication
+import com.chaya.app.download.DownloadRequest
+import com.chaya.app.subtitles.SubtitlePipeline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -350,6 +352,64 @@ class DownloadsViewModelDeleteTest {
             composeRule.waitForIdle()
             assertTrue(vm.pendingDeletes.value.isEmpty())
             assertEquals(listOf(firstDeletedId), deleted)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun `delete, commitDelete, and commitPendingDeletes stop active subtitle pipelines`() {
+        val stopped = mutableListOf<Long>()
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                DownloadsViewModel(
+                    application = app,
+                    undoTimeoutMs = 30_000L,
+                    deleteAction = null,
+                    stopPipelineAction = { stopped += it },
+                ) as T
+        }
+        val vm = ViewModelProvider(store, factory)[DownloadsViewModel::class.java]
+        try {
+            val (id1, id2, id3, plainId) = runBlocking {
+                fun startWithPipeline(name: String) {
+                    app.downloadManager.startDownload(
+                        DownloadRequest(
+                            url = "https://127.0.0.1:1/$name",
+                            fileName = name,
+                            mimeType = "video/mp4",
+                            title = name,
+                            subtitlePipeline = SubtitlePipeline.requested(true, "es"),
+                        ),
+                    )
+                }
+                startWithPipeline("pipe-1.mp4")
+                startWithPipeline("pipe-2.mp4")
+                startWithPipeline("pipe-3.mp4")
+                val plain = app.downloadManager.addOwnVideo("content://test/plain-video", "Plain.mp4", "video/mp4", 512L)
+                val tasks = app.downloadManager.downloads.first { list ->
+                    list.count { it.subtitlePipeline != null } == 3 && list.any { it.id == plain }
+                }
+                val pipelineIds = tasks.filter { it.subtitlePipeline != null }.map { it.id }
+                listOf(pipelineIds[0], pipelineIds[1], pipelineIds[2], plain)
+            }
+
+            vm.delete(id1)
+            assertEquals(listOf(id1), stopped)
+
+            vm.scheduleDelete(listOf(id2))
+            vm.commitDelete(id2)
+            assertEquals(listOf(id1, id2), stopped)
+
+            vm.scheduleDelete(listOf(id3))
+            vm.commitPendingDeletes()
+            assertEquals(listOf(id1, id2, id3), stopped)
+
+            // Deleting a download with no subtitle pipeline or active speech/translation work does not stop anything.
+            vm.delete(plainId)
+            assertEquals(listOf(id1, id2, id3), stopped)
         } finally {
             store.clear()
         }

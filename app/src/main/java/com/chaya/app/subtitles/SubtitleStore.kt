@@ -3,13 +3,19 @@ package com.chaya.app.subtitles
 import com.chaya.app.download.SafeRedirectInterceptor
 import com.chaya.app.download.withSafeRedirects
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 /** A video's subtitles as Chaya kept them: their language ("en") and lines, with which line shows when. */
 class SavedSubtitles(val language: String, val lines: List<SubtitleLine>) {
@@ -32,31 +38,53 @@ class SubtitleStore(
 ) {
     private val client: OkHttpClient = client.withSafeRedirects()
     /** Fetches [source] for download [id] and keeps it; whether anything was kept. Never throws. */
-    suspend fun save(id: Long, source: SubtitleSource): Boolean = withContext(Dispatchers.IO) {
+    suspend fun save(
+        id: Long,
+        source: SubtitleSource,
+        shouldWrite: () -> Boolean = { true },
+    ): Boolean = withContext(Dispatchers.IO) {
         runCatching { fetch(source) }.getOrNull()?.let { text ->
             val lines = Subtitles.parse(text)
             if (lines.isEmpty()) return@withContext false
             // The language was made safe for a file's name by Subtitles.fileLanguage; checked again all the same
             val language = Subtitles.fileLanguage(source.language)?.takeIf { it == source.language }
                 ?: return@withContext false
+            if (!shouldWrite()) return@withContext false
             writeTextAtomically(File(dir, "$id.$language.srt"), Subtitles.toSrt(lines))
         } ?: false
     }
 
-    private fun fetch(source: SubtitleSource): String? {
+    private suspend fun fetch(source: SubtitleSource): String? {
         val url = source.url.toHttpUrlOrNull() ?: return null
         val request = Request.Builder().url(url).apply {
             source.headers.forEach { (name, value) -> runCatching { header(name, value) } }
         }.build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            val body = response.body ?: return null
+        val call = client.newCall(request)
+        val response = suspendCancellableCoroutine<Response> { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response) { _, value, _ -> value.close() }
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
+        return response.use { resp ->
+            if (!resp.isSuccessful) return null
+            val body = resp.body ?: return null
             // A subtitles file is small; anything far bigger is not one
             if (body.contentLength() > MAX_BYTES) return null
-            val source = body.source()
+            val bodySource = body.source()
             // Reads until there is more than the most allowed, or the answer ends
-            if (source.request(MAX_BYTES + 1)) return null
-            return source.buffer.readUtf8()
+            if (bodySource.request(MAX_BYTES + 1)) return null
+            bodySource.buffer.readUtf8()
         }
     }
 
