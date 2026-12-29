@@ -1,6 +1,7 @@
 package com.chaya.app.library
 
 import android.app.Application
+import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHostState
@@ -99,7 +100,32 @@ class CarefulOpenerTest {
     @Test
     fun `a document opens at once`() {
         tapOn("Report.pdf")
-        compose.waitUntil(5_000) { opened == 1 }
+        compose.waitUntil(5_000) {
+            compose.waitForIdle()
+            opened == 1
+        }
+    }
+
+    @Test
+    fun `a document opens on the main thread after off-thread risk check`() {
+        var openedOnMainThread: Boolean? = null
+        compose.setContent {
+            ChayaTheme {
+                val open = rememberCarefulOpener()
+                TextButton(onClick = {
+                    open(FileToOpen("Report.pdf", null, null)) {
+                        openedOnMainThread = Looper.getMainLooper().isCurrentThread
+                        opened++
+                    }
+                }) { Text("Tap") }
+            }
+        }
+        compose.onNodeWithText("Tap").performClick()
+        compose.waitUntil(5_000) {
+            compose.waitForIdle()
+            opened == 1
+        }
+        assertEquals(true, openedOnMainThread)
     }
 
     @Test
