@@ -79,6 +79,7 @@ test('lookUp and showLookup render found qualities, toggle subtitles, and invoke
     url,
     choice: '1080p',
     subtitlePlan: { makeSubtitles: true, targetLanguage: null },
+    useSignIn: false,
   });
 
   // Switching to Audio only hides the inline subtitle controls
@@ -310,4 +311,175 @@ test('rejected install_update keeps #update-install visible, re-enables it as Tr
   await retryInstall;
   assert.equal(updateInstall.disabled, true);
   assert.equal(updateInstall.textContent, 'Updating…');
+});
+
+test('signed-in lookup forwards useSignIn to download, preserves it across Try again, and resets on fresh paste', async (t) => {
+  const url = 'https://www.youtube.com/watch?v=member999';
+  const lookupCalls = [];
+  const downloadCalls = [];
+  let signedInAttempt = 0;
+
+  const app = await bootApp({
+    invokeOverrides: {
+      recognise_link: ({ text }) => ({
+        kind: 'media',
+        platform: 'youtube',
+        id: 'member999',
+        url: text,
+        site: 'YouTube',
+        lookingFor: 'video',
+      }),
+      look_up: (args) => {
+        lookupCalls.push(args);
+        if (!args.useSignIn) {
+          return {
+            kind: 'failed',
+            reason: 'needs_login',
+            message: 'This needs a signed-in account.',
+            signIn: 'use',
+          };
+        }
+        signedInAttempt += 1;
+        if (signedInAttempt === 1) {
+          return { kind: 'failed', reason: 'network', message: 'Check your connection.' };
+        }
+        return {
+          kind: 'found',
+          title: 'Members Video',
+          author: 'Creator',
+          choices: [{ label: '720p', detail: 'MP4 · 12 MB' }],
+        };
+      },
+      download: (args) => {
+        downloadCalls.push(args);
+        return [makeTask(99, { state: 'downloading', title: 'Members Video', done: 0, total: 1000 })];
+      },
+    },
+  });
+  t.after(() => app.restore());
+
+  // 1. First paste starts unsigned and offers "Use my sign-in".
+  submitAddress(app, url);
+  await until(() => app.doc.querySelector('#result .card--failed') !== null, 'needs_login failure card');
+  assert.deepEqual(lookupCalls, [{ url, useSignIn: false }]);
+
+  // 2. Clicking "Use my sign-in" hits a transient network error.
+  const useSignInBtn = app.doc.querySelectorAll('#result .card__actions button').find((b) => b.textContent === 'Use my sign-in');
+  assert.ok(useSignInBtn, 'expected Use my sign-in button');
+  useSignInBtn.click();
+  await until(() => app.doc.querySelector('#result .card__meta')?.textContent === 'Check your connection.', 'signed-in transient failure');
+  assert.deepEqual(lookupCalls[1], { url, useSignIn: true });
+
+  // 3. Clicking "Try again" must keep useSignIn: true.
+  const tryAgainBtn = app.doc.querySelectorAll('#result .card__actions button').find((b) => b.textContent === 'Try again');
+  assert.ok(tryAgainBtn, 'expected Try again button after transient signed-in failure');
+  tryAgainBtn.click();
+  await until(() => app.doc.querySelector('#result .card__title')?.textContent === 'Members Video', 'recovered signed-in card');
+  assert.deepEqual(lookupCalls[2], { url, useSignIn: true });
+
+  // 4. Saving from the signed-in card forwards useSignIn: true to download.
+  const saveBtn = app.doc.querySelectorAll('#result .card__save .dl').find((b) => !b.hidden);
+  assert.ok(saveBtn, 'expected visible Save button');
+  saveBtn.click();
+  await until(() => downloadCalls.length === 1, 'signed-in download invoked');
+  assert.deepEqual(downloadCalls[0], {
+    url,
+    choice: '720p',
+    subtitlePlan: { makeSubtitles: false, targetLanguage: null },
+    useSignIn: true,
+  });
+
+  // 5. Pasting the same link fresh later starts unsigned again.
+  submitAddress(app, url);
+  await until(() => lookupCalls.length === 4, 'fresh paste lookup');
+  assert.deepEqual(lookupCalls[3], { url, useSignIn: false });
+});
+
+test('signed-in multi-picture post forwards useSignIn: true to download with choice post', async (t) => {
+  const url = 'https://www.instagram.com/p/carousel123/';
+  const downloadCalls = [];
+
+  const app = await bootApp({
+    invokeOverrides: {
+      recognise_link: ({ text }) => ({
+        kind: 'media',
+        platform: 'instagram',
+        id: 'carousel123',
+        url: text,
+        site: 'Instagram',
+        lookingFor: 'post',
+      }),
+      look_up: ({ useSignIn }) => {
+        if (!useSignIn) {
+          return {
+            kind: 'failed',
+            reason: 'needs_login',
+            message: 'This needs a signed-in account.',
+            signIn: 'use',
+          };
+        }
+        return {
+          kind: 'found',
+          title: 'Holiday Photos',
+          author: 'friend',
+          choices: [],
+          post: { pictures: 3, videos: 0, sounds: 0 },
+        };
+      },
+      download: (args) => {
+        downloadCalls.push(args);
+        return [makeTask(101, { state: 'downloading', title: 'Holiday Photos', done: 0, total: 100 })];
+      },
+    },
+  });
+  t.after(() => app.restore());
+
+  submitAddress(app, url);
+  await until(() => app.doc.querySelector('#result .card--failed') !== null, 'post needs_login card');
+  const useSignInBtn = app.doc.querySelectorAll('#result .card__actions button').find((b) => b.textContent === 'Use my sign-in');
+  useSignInBtn.click();
+  await until(() => app.doc.querySelector('#result .card__title')?.textContent === 'Holiday Photos', 'signed-in post card');
+
+  const saveAll = app.doc.querySelector('#result .dl');
+  saveAll.click();
+  await until(() => downloadCalls.length === 1, 'signed-in post download invoked');
+  assert.deepEqual(downloadCalls[0], {
+    url,
+    choice: 'post',
+    subtitlePlan: null,
+    useSignIn: true,
+  });
+});
+
+test('unsigned Try again keeps useSignIn false and preserves fallbackToPage', async (t) => {
+  const url = 'https://example.com/article';
+  const lookupCalls = [];
+  let attempt = 0;
+
+  const app = await bootApp({
+    invokeOverrides: {
+      recognise_link: ({ text }) => ({ kind: 'web', url: text }),
+      look_up: (args) => {
+        lookupCalls.push(args);
+        attempt += 1;
+        if (attempt === 1) {
+          return { kind: 'failed', reason: 'network', message: 'Check your connection.' };
+        }
+        return { kind: 'failed', reason: 'unsupported', message: "This link isn't supported." };
+      },
+    },
+  });
+  t.after(() => app.restore());
+
+  submitAddress(app, url);
+  await until(() => app.doc.querySelector('#result .card--failed') !== null, 'web link transient failure');
+  assert.deepEqual(lookupCalls[0], { url, useSignIn: false });
+
+  const openPageCalled = app.waitForInvoke('open_page');
+  const tryAgainBtn = app.doc.querySelectorAll('#result .card__actions button').find((b) => b.textContent === 'Try again');
+  tryAgainBtn.click();
+  await tick();
+  const opened = await openPageCalled;
+  assert.deepEqual(lookupCalls[1], { url, useSignIn: false });
+  assert.equal(opened.args.text, url, 'fallbackToPage must be preserved across Try again');
 });

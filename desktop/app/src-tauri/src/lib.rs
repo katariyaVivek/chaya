@@ -62,6 +62,8 @@ struct Lookups {
     answers: Arc<Mutex<AnswerCache>>,
     #[cfg(test)]
     before_turn: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    #[cfg(test)]
+    clock_offset: Arc<Mutex<Duration>>,
 }
 
 enum Answer {
@@ -71,10 +73,26 @@ enum Answer {
 }
 
 impl Lookups {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            Instant::now() + *lock(&self.clock_offset)
+        }
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+    }
+
+    /// A fresh kept answer from a signed-in lookup of `url`, if one is still valid.
+    fn cached_signed_in(&self, url: &str) -> Option<Media> {
+        lock(&self.answers).get(url, true, self.now())
+    }
+
     /// What the engine found at `url`: a kept answer when there is one and `fresh` is false.
     async fn media(&self, url: String, fresh: bool) -> Result<Media, Failure> {
         let answer = if fresh { Answer::Replace } else { Answer::Reuse };
-        self.answer(url.clone(), answer, move |engine, cancel| engine.look_up_with_cancel(&url, cancel)).await
+        self.answer(url.clone(), false, answer, move |engine, cancel| engine.look_up_with_cancel(&url, cancel)).await
     }
 
     /// What the engine found at a result's `link`, an ordinary page being read for what it has. Such an answer is kept
@@ -82,7 +100,8 @@ impl Lookups {
     async fn result_media(&self, link: &links::MediaLink) -> Result<Media, Failure> {
         let url = link.url.clone();
         let key = if link.platform == links::Platform::Other { format!("page {url}") } else { url.clone() };
-        self.answer(key, Answer::Reuse, move |engine, cancel| engine.look_up_page_with_cancel(&url, cancel)).await
+        self.answer(key, false, Answer::Reuse, move |engine, cancel| engine.look_up_page_with_cancel(&url, cancel))
+            .await
     }
 
     /// What the engine found at `url` with the person's sign-in for its site, which they chose; the cookie file is
@@ -92,7 +111,7 @@ impl Lookups {
     }
 
     async fn signed_in_answer(&self, url: String, cookies: CookieFile, answer: Answer) -> Result<Media, Failure> {
-        self.answer(url.clone(), answer, move |engine, cancel| {
+        self.answer(url.clone(), true, answer, move |engine, cancel| {
             let media = engine.look_up_signed_in_with_cancel(&url, cookies.path(), cancel).map(|mut media| {
                 media.lookup_from = Some(LookupFrom::Link { sign_in: true });
                 media
@@ -116,8 +135,9 @@ impl Lookups {
         answer: Answer,
     ) -> Result<Media, Failure> {
         // The same playlist can be opened on different pages, or with and without the browser's cookies.
-        let key = format!("stream {} {url} {referer}", cookies.is_some());
-        self.answer(key, answer, move |engine, cancel| {
+        let signed_in = cookies.is_some();
+        let key = format!("stream {signed_in} {url} {referer}");
+        self.answer(key, signed_in, answer, move |engine, cancel| {
             let mut media =
                 engine.look_up_stream_with_cancel(&url, &referer, cookies.as_ref().map(CookieFile::path), cancel)?;
             media.lookup_from = Some(LookupFrom::Stream { url, referer, sign_in: cookies.is_some() });
@@ -129,6 +149,7 @@ impl Lookups {
     async fn answer(
         &self,
         url: String,
+        signed_in: bool,
         answer: Answer,
         look: impl FnOnce(&Engine, &CancelFlag) -> Result<Media, Failure> + Send + 'static,
     ) -> Result<Media, Failure> {
@@ -137,8 +158,20 @@ impl Lookups {
         let (engine, turn, answers) = (self.engine.clone(), self.turn.clone(), self.answers.clone());
         #[cfg(test)]
         let before_turn = self.before_turn.clone();
+        #[cfg(test)]
+        let clock_offset = self.clock_offset.clone();
         // The engine blocks while it runs, so it gets a thread of its own and the window stays responsive.
         tauri::async_runtime::spawn_blocking(move || {
+            let current_time = || {
+                #[cfg(test)]
+                {
+                    Instant::now() + *lock(&clock_offset)
+                }
+                #[cfg(not(test))]
+                {
+                    Instant::now()
+                }
+            };
             if cancel.load(Ordering::Acquire) {
                 return Err(Failure::new(FailureKind::Network, "The lookup was cancelled."));
             }
@@ -152,13 +185,13 @@ impl Lookups {
             }
             // Inside the turn, so asking twice for one link waits for the first answer instead of looking twice.
             if matches!(answer, Answer::Reuse) {
-                if let Some(media) = lock(&answers).get(&url, Instant::now()) {
+                if let Some(media) = lock(&answers).get(&url, signed_in, current_time()) {
                     return Ok(media);
                 }
             }
             let media = look(&engine, &cancel)?;
             if !matches!(answer, Answer::Refresh) {
-                lock(&answers).put(&url, media.clone(), Instant::now());
+                lock(&answers).put(&url, signed_in, media.clone(), current_time());
             }
             Ok(media)
         })
@@ -284,27 +317,72 @@ impl Downloads {
     }
 }
 
-/// Saves `choice` ("720p", "Audio only", or "post" for every picture and video in a post) from the link at
-/// `url`, which the window looked up a moment ago (with the same `page`).
-#[tauri::command]
-async fn download(
+struct DownloadRequest {
     url: String,
     choice: String,
     subtitle_plan: Option<pipeline::SubtitlePlanInput>,
-    page: Option<bool>,
-    lookups: State<'_, Lookups>,
-    downloads: State<'_, Downloads>,
-    videos: State<'_, Videos>,
-) -> Result<Vec<TaskView>, String> {
-    let link = links::match_any_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
-    let media = if page.unwrap_or(false) {
+    use_sign_in: bool,
+    page: bool,
+}
+
+/// Tauri-free core of [`download`]: reuses a fresh cached answer in the same sign-in mode, refreshes with sign-in
+/// cookies only when `request.use_sign_in` is true, and plans the requested download choice.
+async fn download_with<FSignIn, SignInFut>(
+    request: DownloadRequest,
+    lookups: &Lookups,
+    downloads: &Downloads,
+    videos: &Videos,
+    sign_in_for_lookup: FSignIn,
+) -> Result<Vec<TaskView>, String>
+where
+    FSignIn: FnOnce(links::Platform) -> SignInFut,
+    SignInFut: std::future::Future<Output = Option<CookieFile>>,
+{
+    let link = links::match_any_media(&request.url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
+    let media = if request.use_sign_in {
+        if let Some(media) = lookups.cached_signed_in(&link.url) {
+            Ok(media)
+        } else {
+            match sign_in_for_lookup(link.platform).await {
+                Some(file) => lookups.signed_in_media(link.url.clone(), file).await,
+                None => Err(Failure { kind: FailureKind::NeedsLogin, detail: None }),
+            }
+        }
+    } else if request.page {
         lookups.result_media(&link).await
     } else {
         lookups.media(link.url.clone(), false).await
     };
     let media = media.map_err(|f| f.kind.message().to_string())?;
-    save_media_with_pipeline(&media, &choice, &link.url, subtitle_plan, &downloads, &videos)
+    save_media_with_pipeline(&media, &request.choice, &link.url, request.subtitle_plan, downloads, videos)
         .ok_or_else(|| "This choice can't be saved any more. Look the link up again.".to_string())
+}
+
+/// Saves `choice` ("720p", "Audio only", or "post" for every picture and video in a post) from the link at
+/// `url`, which the window looked up a moment ago (with the same `use_sign_in` and `page`).
+#[tauri::command]
+async fn download(
+    url: String,
+    choice: String,
+    subtitle_plan: Option<pipeline::SubtitlePlanInput>,
+    use_sign_in: Option<bool>,
+    page: Option<bool>,
+    app: AppHandle,
+) -> Result<Vec<TaskView>, String> {
+    download_with(
+        DownloadRequest {
+            url,
+            choice,
+            subtitle_plan,
+            use_sign_in: use_sign_in.unwrap_or(false),
+            page: page.unwrap_or(false),
+        },
+        &app.state::<Lookups>(),
+        &app.state::<Downloads>(),
+        &app.state::<Videos>(),
+        |platform| sign_in_for_lookup(&app, platform),
+    )
+    .await
 }
 
 /// Starts saving `choice` of `media`, looked up at `url`: what the Download button and the copied-link key both do.
@@ -689,7 +767,7 @@ async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fre
             } else {
                 // The new answer belongs to this download. The card still has the answer it showed.
                 lookups
-                    .answer(link.url.clone(), Answer::Refresh, move |engine, cancel| {
+                    .answer(link.url.clone(), false, Answer::Refresh, move |engine, cancel| {
                         // Found in the page itself, it is there again
                         engine.look_up_page_with_cancel(&link.url, cancel)
                     })
@@ -840,6 +918,8 @@ pub fn run() {
                 answers: Arc::new(Mutex::new(AnswerCache::default())),
                 #[cfg(test)]
                 before_turn: Arc::new(Mutex::new(None)),
+                #[cfg(test)]
+                clock_offset: Arc::new(Mutex::new(Duration::ZERO)),
             });
 
             let client = chaya_core::reqwest::Client::builder()
@@ -1066,6 +1146,7 @@ mod tests {
                 turn: Arc::new(Mutex::new(())),
                 answers: Arc::new(Mutex::new(AnswerCache::default())),
                 before_turn: Arc::new(Mutex::new(None)),
+                clock_offset: Arc::new(Mutex::new(Duration::ZERO)),
             },
             dir,
         ))
@@ -1246,11 +1327,14 @@ else:
             let link = links::match_any_media("https://a.example/story").unwrap();
             assert_eq!(lookups.result_media(&link).await.unwrap().title, "read");
             assert_eq!(lookups.media(link.url.clone(), false).await.unwrap_err().kind, FailureKind::Unsupported);
-            // The sign-in's answer for a known site is what its download then finds
+            // Unsigned result_media uses the unsigned partition and never receives a cached signed-in answer.
             let known = links::match_any_media("https://youtu.be/dQw4w9WgXcQ").unwrap();
             let signed_in = Media { title: "signed in".into(), ..Media::default() };
-            lock(&lookups.answers).put(&known.url, signed_in, Instant::now());
-            assert_eq!(lookups.result_media(&known).await.unwrap().title, "signed in");
+            lock(&lookups.answers).put(&known.url, true, signed_in, lookups.now());
+            assert_eq!(lookups.result_media(&known).await.unwrap().title, "read");
+            let unsigned = Media { title: "unsigned".into(), ..Media::default() };
+            lock(&lookups.answers).put(&known.url, false, unsigned, lookups.now());
+            assert_eq!(lookups.result_media(&known).await.unwrap().title, "unsigned");
         });
     }
 
@@ -2095,5 +2179,412 @@ else:
         assert!(unrelated.exists(), "unrelated files in sign-in folder must be preserved");
         drop(live);
         assert!(!live_path.exists());
+    }
+
+    #[test]
+    fn download_with_preserves_sign_in_across_fresh_expired_evicted_post_and_result_row_while_keeping_unsigned_apart() {
+        use std::sync::atomic::AtomicUsize;
+
+        let Some((lookups, dir)) = fake_lookups(
+            "download_with_preserves_sign_in_across_fresh_expired_evicted_post_and_result_row",
+            r#"
+import json, os, sys
+
+args = sys.argv[1:]
+url = args[1]
+has_cookies = "--cookies" in args
+has_page = "--page" in args
+log_path = os.path.join(os.path.dirname(__file__), "runs.jsonl")
+with open(log_path, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"url": url, "cookies": has_cookies, "page": has_page}) + "\n")
+
+if "fail-refresh" in url:
+    print(json.dumps({"error": {"kind": "network", "detail": "temporary"}}))
+elif "multi-pic" in url:
+    if not has_cookies:
+        print(json.dumps({"error": {"kind": "needs_login", "detail": "login required"}}))
+    else:
+        print(json.dumps({"media": {
+            "title": "Signed-in Gallery",
+            "items": [
+                {"url": "https://cdn.example/p1.jpg", "kind": "picture", "ext": "jpg"},
+                {"url": "https://cdn.example/p2.jpg", "kind": "picture", "ext": "jpg"},
+                {"url": "https://cdn.example/p3.jpg", "kind": "picture", "ext": "jpg"},
+            ]
+        }}))
+elif "public-post" in url:
+    print(json.dumps({"media": {
+        "title": "Public Gallery",
+        "items": [
+            {"url": "https://cdn.example/pub1.jpg", "kind": "picture", "ext": "jpg"},
+            {"url": "https://cdn.example/pub2.jpg", "kind": "picture", "ext": "jpg"},
+        ]
+    }}))
+elif "member-only" in url and not has_cookies:
+    print(json.dumps({"error": {"kind": "needs_login", "detail": "login required"}}))
+else:
+    title = "signed-in" if has_cookies else ("page-unsigned" if has_page else "unsigned")
+    print(json.dumps({"media": {
+        "title": f"{title}:{url}",
+        "formats": [{
+            "id": "v720",
+            "url": f"https://cdn.example/{title}.mp4",
+            "ext": "mp4",
+            "height": 720,
+            "hasVideo": True,
+            "hasAudio": True
+        }]
+    }}))
+"#,
+            Duration::from_secs(10),
+        ) else {
+            return;
+        };
+
+        let runs_log = dir.0.join("runs.jsonl");
+        let read_runs = || -> Vec<serde_json::Value> {
+            std::fs::read_to_string(&runs_log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+
+        let downloads = test_downloads(&dir.0, &[], true);
+        let videos = Videos::in_folder(dir.0.join("videos"));
+        let sign_in_dir = dir.0.join("sign-in");
+        let make_cookies = || {
+            CookieFile::write(
+                &sign_in_dir,
+                &[SessionCookie {
+                    domain: Some(".youtube.com".into()),
+                    name: "SID".into(),
+                    value: "secret".into(),
+                    ..SessionCookie::default()
+                }],
+                "",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let make_ig_cookies = || {
+            CookieFile::write(
+                &sign_in_dir,
+                &[SessionCookie {
+                    domain: Some(".instagram.com".into()),
+                    name: "sessionid".into(),
+                    value: "secret".into(),
+                    ..SessionCookie::default()
+                }],
+                "",
+            )
+            .unwrap()
+            .unwrap()
+        };
+
+        tauri::async_runtime::block_on(async {
+            let member_url = "https://youtu.be/member-only1".to_string();
+
+            // 1. Signed-in look_up caches under signed-in partition; fresh signed-in download reuses it
+            //    without fetching cookies or re-running Python.
+            let c1 = make_cookies();
+            let c1_path = c1.path().to_path_buf();
+            let found = look_up_with(
+                member_url.clone(),
+                Some(true),
+                None,
+                &lookups,
+                &downloads,
+                |_| async move { Some(c1) },
+                |_| async { panic!("site_sign_in must not run on success") },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(found, Lookup::Found(_)));
+            assert!(!c1_path.exists(), "cookie file must be deleted after signed-in look_up");
+            assert_eq!(read_runs().len(), 1);
+
+            let fresh_tasks = download_with(
+                DownloadRequest {
+                    url: member_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async { panic!("fresh signed-in cache hit must not fetch cookies") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(fresh_tasks.len(), 1);
+            assert_eq!(read_runs().len(), 1, "fresh signed-in cache hit must not re-run Python");
+            let fresh_task = downloads.manager.get(fresh_tasks[0].id).unwrap();
+            assert_eq!(fresh_task.lookup_from, Some(LookupFrom::Link { sign_in: true }));
+
+            // Unsigned lookup (including copied.rs's lookups.media) must NEVER receive the cached signed-in answer.
+            let unsigned_err = lookups.media(member_url.clone(), false).await.unwrap_err();
+            assert_eq!(unsigned_err.kind, FailureKind::NeedsLogin);
+            assert_eq!(read_runs().last().unwrap()["cookies"], false);
+
+            // 2. Expired signed-in answer (past 20-minute ANSWERS_KEPT_FOR) refreshes with cookies,
+            //    deletes the cookie file, and preserves LookupFrom::Link { sign_in: true }.
+            *lock(&lookups.clock_offset) += chaya_core::engine::ANSWERS_KEPT_FOR;
+            let c2 = make_cookies();
+            let c2_path = c2.path().to_path_buf();
+            let expired_tasks = download_with(
+                DownloadRequest {
+                    url: member_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |platform| async move {
+                    assert_eq!(platform, links::Platform::YouTube);
+                    Some(c2)
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!c2_path.exists(), "cookie file must be deleted after expired signed-in refresh");
+            assert_eq!(read_runs().last().unwrap()["cookies"], true);
+            let expired_task = downloads.manager.get(expired_tasks[0].id).unwrap();
+            assert_eq!(expired_task.lookup_from, Some(LookupFrom::Link { sign_in: true }));
+
+            // 3. Signed-in answer evicted past the 20-entry cache cap refreshes with cookies.
+            {
+                let mut cache = lock(&lookups.answers);
+                let now = lookups.now();
+                for i in 0..20 {
+                    cache.put(
+                        &format!("https://youtu.be/filler{i:02}"),
+                        false,
+                        Media { title: format!("filler {i}"), ..Media::default() },
+                        now,
+                    );
+                }
+            }
+            let c3 = make_cookies();
+            let c3_path = c3.path().to_path_buf();
+            let evicted_tasks = download_with(
+                DownloadRequest {
+                    url: member_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async move { Some(c3) },
+            )
+            .await
+            .unwrap();
+            assert!(!c3_path.exists(), "cookie file must be deleted after evicted signed-in refresh");
+            assert_eq!(read_runs().last().unwrap()["cookies"], true);
+            let evicted_task = downloads.manager.get(evicted_tasks[0].id).unwrap();
+            assert_eq!(evicted_task.lookup_from, Some(LookupFrom::Link { sign_in: true }));
+
+            // 4. Signed-in multi-picture post ("post") refreshes with cookies and preserves sign_in: true on every item.
+            let post_url = "https://www.instagram.com/p/multi-pic1/".to_string();
+            let c4 = make_ig_cookies();
+            let c4_path = c4.path().to_path_buf();
+            let post_tasks = download_with(
+                DownloadRequest {
+                    url: post_url.clone(),
+                    choice: "post".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |platform| async move {
+                    assert_eq!(platform, links::Platform::Instagram);
+                    Some(c4)
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!c4_path.exists(), "cookie file must be deleted after signed-in post refresh");
+            assert_eq!(post_tasks.len(), 3);
+            for view in &post_tasks {
+                let task = downloads.manager.get(view.id).unwrap();
+                assert_eq!(task.kind, Kind::Picture);
+                assert_eq!(task.lookup_from, Some(LookupFrom::Link { sign_in: true }));
+            }
+
+            // Unsigned multi-picture post stays unsigned and never touches sign-in cookies.
+            let pub_post_tasks = download_with(
+                DownloadRequest {
+                    url: "https://www.instagram.com/p/public-post1/".into(),
+                    choice: "post".into(),
+                    subtitle_plan: None,
+                    use_sign_in: false,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async { panic!("unsigned post download must not fetch cookies") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(pub_post_tasks.len(), 2);
+            for view in &pub_post_tasks {
+                let task = downloads.manager.get(view.id).unwrap();
+                assert_eq!(task.lookup_from, Some(LookupFrom::Link { sign_in: false }));
+            }
+
+            // 5. Result's row (page: true): signed-in download refreshes with cookies after expiry;
+            //    unsigned result row stays unsigned and never receives a cached signed-in answer.
+            *lock(&lookups.clock_offset) += chaya_core::engine::ANSWERS_KEPT_FOR;
+            let row_url = "https://youtu.be/member-only2".to_string();
+            let c5 = make_cookies();
+            let c5_path = c5.path().to_path_buf();
+            let row_signed_tasks = download_with(
+                DownloadRequest {
+                    url: row_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: true,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async move { Some(c5) },
+            )
+            .await
+            .unwrap();
+            assert!(!c5_path.exists());
+            assert_eq!(read_runs().last().unwrap()["cookies"], true);
+            assert_eq!(
+                downloads.manager.get(row_signed_tasks[0].id).unwrap().lookup_from,
+                Some(LookupFrom::Link { sign_in: true })
+            );
+
+            let row_unsigned_err = download_with(
+                DownloadRequest {
+                    url: row_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: false,
+                    page: true,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async { panic!("unsigned result-row download must not fetch cookies") },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(row_unsigned_err, FailureKind::NeedsLogin.message());
+            assert_eq!(read_runs().last().unwrap()["cookies"], false);
+
+            // 6. Signed-out before refresh fails with a plain sign-in message without running Python unsigned.
+            *lock(&lookups.clock_offset) += chaya_core::engine::ANSWERS_KEPT_FOR;
+            let runs_before = read_runs().len();
+            let signed_out_err = download_with(
+                DownloadRequest {
+                    url: member_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async { None },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(signed_out_err, FailureKind::NeedsLogin.message());
+            assert_eq!(read_runs().len(), runs_before, "signed-out refresh must not fall back to unsigned Python");
+
+            // 7. Failed signed-in refresh still deletes the temporary cookie file immediately.
+            let c6 = make_cookies();
+            let c6_path = c6.path().to_path_buf();
+            let fail_err = download_with(
+                DownloadRequest {
+                    url: "https://youtu.be/fail-refresh".into(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async move { Some(c6) },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(fail_err, FailureKind::Network.message());
+            assert!(!c6_path.exists(), "cookie file must be deleted even when signed-in refresh fails");
+
+            // 8. Signed-in download never reuses a cached unsigned answer; unsigned download stays unsigned.
+            let public_url = "https://youtu.be/public12345".to_string();
+            let unsigned_tasks = download_with(
+                DownloadRequest {
+                    url: public_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: false,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async { panic!("unsigned download must not fetch cookies") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                downloads.manager.get(unsigned_tasks[0].id).unwrap().lookup_from,
+                Some(LookupFrom::Link { sign_in: false })
+            );
+            assert_eq!(read_runs().last().unwrap()["cookies"], false);
+
+            let sign_in_calls = Arc::new(AtomicUsize::new(0));
+            let sign_in_calls_clone = sign_in_calls.clone();
+            let c7 = make_cookies();
+            let c7_path = c7.path().to_path_buf();
+            let signed_tasks = download_with(
+                DownloadRequest {
+                    url: public_url.clone(),
+                    choice: "720p".into(),
+                    subtitle_plan: None,
+                    use_sign_in: true,
+                    page: false,
+                },
+                &lookups,
+                &downloads,
+                &videos,
+                |_| async move {
+                    sign_in_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    Some(c7)
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(sign_in_calls.load(Ordering::SeqCst), 1, "signed-in download must not reuse unsigned cache");
+            assert!(!c7_path.exists());
+            assert_eq!(read_runs().last().unwrap()["cookies"], true);
+            assert_eq!(
+                downloads.manager.get(signed_tasks[0].id).unwrap().lookup_from,
+                Some(LookupFrom::Link { sign_in: true })
+            );
+        });
     }
 }

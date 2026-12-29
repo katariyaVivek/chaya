@@ -422,8 +422,8 @@ function lookUp(link, useSignIn = false, { fallbackToPage = false, place = null 
     finding: useSignIn ? `Finding the ${link.lookingFor} with your sign-in…` : `Finding the ${link.lookingFor}…`,
     noun: link.lookingFor,
     ask: () => tauri.core.invoke('look_up', { url: link.url, useSignIn, ...page }),
-    save: (choice, subtitlePlan = null) => tauri.core.invoke('download', { url: link.url, choice, subtitlePlan, ...page }),
-    again: () => lookUp(link, false, { place }),
+    save: (choice, subtitlePlan = null) => tauri.core.invoke('download', { url: link.url, choice, subtitlePlan, useSignIn, ...page }),
+    again: () => lookUp(link, useSignIn, { fallbackToPage, place }),
     site: link.site,
     fallbackToPage,
     // A result's row has Open page beside it

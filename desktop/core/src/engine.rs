@@ -481,23 +481,24 @@ fn tail(text: &str) -> String {
 }
 
 /// Answers kept for a while, so going back to a link does not look it up again. Twenty minutes, as on the
-/// phone: the addresses inside an answer stop working not long after.
+/// phone: the addresses inside an answer stop working not long after. Signed-in and unsigned answers stay apart
+/// so an unsigned lookup never receives a signed-in answer, and a signed-in download never reuses an unsigned one.
 #[derive(Debug, Default)]
 pub struct AnswerCache {
-    answers: Vec<(String, Instant, Media)>,
+    answers: Vec<(String, bool, Instant, Media)>,
 }
 
 pub const ANSWERS_KEPT_FOR: Duration = Duration::from_secs(20 * 60);
 
 impl AnswerCache {
-    pub fn get(&mut self, url: &str, now: Instant) -> Option<Media> {
-        self.answers.retain(|(_, at, _)| now.saturating_duration_since(*at) < ANSWERS_KEPT_FOR);
-        self.answers.iter().find(|(u, _, _)| u == url).map(|(_, _, media)| media.clone())
+    pub fn get(&mut self, url: &str, signed_in: bool, now: Instant) -> Option<Media> {
+        self.answers.retain(|(_, _, at, _)| now.saturating_duration_since(*at) < ANSWERS_KEPT_FOR);
+        self.answers.iter().find(|(u, s, _, _)| u == url && *s == signed_in).map(|(_, _, _, media)| media.clone())
     }
 
-    pub fn put(&mut self, url: &str, media: Media, now: Instant) {
-        self.answers.retain(|(u, _, _)| u != url);
-        self.answers.push((url.to_string(), now, media));
+    pub fn put(&mut self, url: &str, signed_in: bool, media: Media, now: Instant) {
+        self.answers.retain(|(u, s, _, _)| u != url || *s != signed_in);
+        self.answers.push((url.to_string(), signed_in, now, media));
         // A handful is plenty for going back and forth.
         if self.answers.len() > 20 {
             self.answers.remove(0);
@@ -887,10 +888,51 @@ with open(os.path.join(os.path.dirname(__file__), "finished"), "w") as f:
     fn answers_are_kept_for_twenty_minutes() {
         let mut cache = AnswerCache::default();
         let start = Instant::now();
-        cache.put("https://youtu.be/a", Media { title: "A".into(), ..Media::default() }, start);
-        assert_eq!(cache.get("https://youtu.be/a", start + Duration::from_secs(19 * 60)).unwrap().title, "A");
-        assert!(cache.get("https://youtu.be/b", start).is_none());
-        assert!(cache.get("https://youtu.be/a", start + ANSWERS_KEPT_FOR).is_none());
+        cache.put("https://youtu.be/a", false, Media { title: "A".into(), ..Media::default() }, start);
+        assert_eq!(cache.get("https://youtu.be/a", false, start + Duration::from_secs(19 * 60)).unwrap().title, "A");
+        assert!(cache.get("https://youtu.be/b", false, start).is_none());
+        assert!(cache.get("https://youtu.be/a", false, start + ANSWERS_KEPT_FOR).is_none());
+    }
+
+    #[test]
+    fn answer_cache_keeps_signed_in_and_unsigned_answers_apart() {
+        let mut cache = AnswerCache::default();
+        let start = Instant::now();
+        let url = "https://youtu.be/member";
+
+        cache.put(url, true, Media { title: "Signed in".into(), ..Media::default() }, start);
+        assert!(cache.get(url, false, start).is_none(), "unsigned lookup must never receive a signed-in answer");
+        assert_eq!(cache.get(url, true, start).unwrap().title, "Signed in");
+
+        cache.put(url, false, Media { title: "Unsigned".into(), ..Media::default() }, start);
+        assert_eq!(cache.get(url, false, start).unwrap().title, "Unsigned");
+        assert_eq!(
+            cache.get(url, true, start).unwrap().title,
+            "Signed in",
+            "unsigned put must not overwrite the signed-in entry"
+        );
+
+        let expired = start + ANSWERS_KEPT_FOR;
+        assert!(cache.get(url, true, expired).is_none());
+        assert!(cache.get(url, false, expired).is_none());
+
+        // Unsigned-only entry must never satisfy a signed-in read
+        cache.put(url, false, Media { title: "Unsigned only".into(), ..Media::default() }, expired);
+        assert!(cache.get(url, true, expired).is_none(), "signed-in read must never reuse an unsigned answer");
+    }
+
+    #[test]
+    fn answer_cache_evicts_oldest_entry_past_twenty_kept() {
+        let mut cache = AnswerCache::default();
+        let start = Instant::now();
+        let first = "https://youtu.be/first";
+        cache.put(first, true, Media { title: "First signed in".into(), ..Media::default() }, start);
+        for i in 0..20 {
+            let url = format!("https://youtu.be/other{i}");
+            cache.put(&url, false, Media { title: format!("Other {i}"), ..Media::default() }, start);
+        }
+        assert!(cache.get(first, true, start).is_none(), "21st entry must evict the oldest signed-in entry");
+        assert_eq!(cache.get("https://youtu.be/other19", false, start).unwrap().title, "Other 19");
     }
 
     #[test]
