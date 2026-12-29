@@ -894,7 +894,7 @@ pub fn session_headers(app: &AppHandle, url: &str) -> Vec<(String, String)> {
 /// None when it has none there.
 async fn stream_sign_in(app: &AppHandle, url: &str) -> Option<CookieFile> {
     let url = Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
-    let dir = app.path().app_cache_dir().ok()?.join("sign-in");
+    let dir = crate::sign_in_cache_dir(&app.path().app_cache_dir().ok()?);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let host = url.host_str().unwrap_or_default().to_string();

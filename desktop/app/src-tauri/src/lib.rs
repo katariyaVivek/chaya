@@ -18,7 +18,7 @@ mod translate;
 mod update;
 mod window;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -237,12 +237,32 @@ async fn look_up(
     .await
 }
 
+/// Where temporary sign-in cookie files are written and swept on startup.
+pub(crate) fn sign_in_cache_dir(cache_root: &Path) -> PathBuf {
+    cache_root.join("sign-in")
+}
+
+struct StartupCaches {
+    yt_dlp: PathBuf,
+    gallery_dl: PathBuf,
+}
+
+/// Sweeps any leftover sign-in cookie files from crashed or restarted runs and prepares the engine cache folders.
+fn prepare_startup_caches(cache_root: &Path) -> std::io::Result<StartupCaches> {
+    let _ = CookieFile::clean_stale(&sign_in_cache_dir(cache_root));
+    let yt_dlp = cache_root.join("yt-dlp");
+    std::fs::create_dir_all(&yt_dlp)?;
+    let gallery_dl = cache_root.join("gallery-dl");
+    std::fs::create_dir_all(&gallery_dl)?;
+    Ok(StartupCaches { yt_dlp, gallery_dl })
+}
+
 async fn sign_in_for_lookup(app: &AppHandle, platform: links::Platform) -> Option<CookieFile> {
     let cookies = browser::site_sign_in(app, platform).await;
     if !session::is_signed_in(platform, &cookies) {
         return None;
     }
-    let folder = app.path().app_cache_dir().ok()?.join("sign-in");
+    let folder = sign_in_cache_dir(&app.path().app_cache_dir().ok()?);
     CookieFile::write(&folder, &cookies, "").ok().flatten()
 }
 
@@ -376,7 +396,7 @@ fn account_lister(app: AppHandle, engine: Engine) -> Lister {
             if !session::is_signed_in(platform, &cookies) {
                 return Err(DownloadError::SignInAgain(platform));
             }
-            let dir = app.path().app_cache_dir().map_err(|_| DownloadError::CantWrite)?.join("sign-in");
+            let dir = sign_in_cache_dir(&app.path().app_cache_dir().map_err(|_| DownloadError::CantWrite)?);
             let file = CookieFile::write(&dir, &cookies, "").map_err(|e| DownloadError::from_io(&e))?;
             Some(file.ok_or(DownloadError::SignInAgain(platform))?)
         } else {
@@ -688,7 +708,7 @@ async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fre
 /// Reads only the cookies the browser sends to this stream, even when its original tab has closed.
 async fn sign_in_for_stream(app: &AppHandle, url: &str) -> Option<CookieFile> {
     let url = Url::parse(url).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
-    let folder = app.path().app_cache_dir().ok()?.join("sign-in");
+    let folder = sign_in_cache_dir(&app.path().app_cache_dir().ok()?);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let webview = app.webviews().into_iter().find(|(label, _)| label.starts_with("page-")).map(|(_, view)| view);
@@ -813,10 +833,9 @@ pub fn run() {
         })
         .setup(|app| {
             let engine_dir = app.path().resource_dir()?.join("engine");
-            let cache_dir = app.path().app_cache_dir()?.join("yt-dlp");
-            std::fs::create_dir_all(&cache_dir)?;
+            let caches = prepare_startup_caches(&app.path().app_cache_dir()?)?;
             app.manage(Lookups {
-                engine: Engine::in_folder(&engine_dir, cache_dir),
+                engine: Engine::in_folder(&engine_dir, caches.yt_dlp),
                 turn: Arc::new(Mutex::new(())),
                 answers: Arc::new(Mutex::new(AnswerCache::default())),
                 #[cfg(test)]
@@ -867,9 +886,7 @@ pub fn run() {
             app.manage(clips::Ffmpeg(joiner.as_ref().map(|j| j.ffmpeg.clone())));
             manager.set_joiner(joiner);
             // gallery-dl keeps its own cache, apart from yt-dlp's.
-            let gallery_cache = app.path().app_cache_dir()?.join("gallery-dl");
-            std::fs::create_dir_all(&gallery_cache)?;
-            let lister_engine = Engine { cache_dir: gallery_cache, ..app.state::<Lookups>().engine.clone() };
+            let lister_engine = Engine { cache_dir: caches.gallery_dl, ..app.state::<Lookups>().engine.clone() };
             manager.set_lister(Some(account_lister(app.handle().clone(), lister_engine)));
             // Windows names a Downloads folder for everyone; elsewhere it may be unset, so fall back to the usual one.
             let folder =
@@ -2048,5 +2065,35 @@ else:
                 "site_sign_in must not be queried for unrelated failures"
             );
         });
+    }
+
+    #[test]
+    fn startup_cache_setup_sweeps_stale_sign_in_cookies_and_keeps_live_ones() {
+        let dir = TestDir::new("startup-cache-sweep");
+        let sign_in = sign_in_cache_dir(&dir.0);
+        std::fs::create_dir_all(&sign_in).unwrap();
+
+        let stale = sign_in.join("sign-in-0-99999.txt");
+        let unrelated = sign_in.join("notes.txt");
+        std::fs::write(&stale, "stale-cookie").unwrap();
+        std::fs::write(&unrelated, "keep-me").unwrap();
+
+        let live = CookieFile::write(
+            &sign_in,
+            &[SessionCookie { name: "SAPISID".into(), value: "secret".into(), ..SessionCookie::default() }],
+            "youtube.com",
+        )
+        .unwrap()
+        .unwrap();
+        let live_path = live.path().to_path_buf();
+
+        let caches = prepare_startup_caches(&dir.0).unwrap();
+        assert!(caches.yt_dlp.is_dir(), "yt-dlp cache folder must be created");
+        assert!(caches.gallery_dl.is_dir(), "gallery-dl cache folder must be created");
+        assert!(!stale.exists(), "stale sign-in cookie file must be removed on startup");
+        assert!(live_path.exists(), "live sign-in cookie file must not be removed on startup");
+        assert!(unrelated.exists(), "unrelated files in sign-in folder must be preserved");
+        drop(live);
+        assert!(!live_path.exists());
     }
 }
