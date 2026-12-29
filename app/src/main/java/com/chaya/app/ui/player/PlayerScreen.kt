@@ -1,11 +1,12 @@
 package com.chaya.app.ui.player
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.widget.FrameLayout
@@ -81,36 +82,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.net.toUri
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlaybackException
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
 import com.chaya.app.ChayaApplication
 import com.chaya.app.R
-import com.chaya.app.diagnostics.ChayaEvent
-import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
-import com.chaya.app.download.isOwn
 import com.chaya.app.downloads.displayTitle
 import com.chaya.app.library.FileToOpen
-import com.chaya.app.library.SourceSite
 import com.chaya.app.library.rememberCarefulOpener
-import com.chaya.app.library.siteOf
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.Whisper
-import com.chaya.app.streaming.StreamMime
 import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.Chapters
 import com.chaya.app.subtitles.Clip
@@ -190,21 +181,14 @@ private fun PlayerScreenContent(
     val app = context.applicationContext as ChayaApplication
     val task = remember { app.downloadManager.downloads.value.firstOrNull { it.id == taskId } }
     val positions = app.playbackPositions
-    val source = remember { task?.let { sourceOf(app, it) } }
+    val source = remember { task?.let { resolvePlaybackSource(app, it) } }
 
     if (task == null || source == null) {
         LaunchedEffect(Unit) { onNavigateBack() }
         return
     }
 
-    val player = remember {
-        // When the phone's preferred decoder will not take the picture (many hardware decoders refuse a portrait
-        // 1080×1920 video, or a stream above the level they advertise), the next one is tried, down to Android's own
-        // software decoder, instead of the video failing outright.
-        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
-            .apply { source.cached?.let { setMediaSourceFactory(DefaultMediaSourceFactory(it.factory)) } }
-            .build()
-    }
+    var controller by remember { mutableStateOf<MediaController?>(null) }
     var status by remember { mutableStateOf(PlayerStatus.PLAYING) }
     // Why it would not play, once it failed
     var failure by remember { mutableStateOf<String?>(null) }
@@ -325,24 +309,59 @@ private fun PlayerScreenContent(
     fun keepWhere() {
         // A file that would not play keeps where it was left before
         if (status == PlayerStatus.FAILED) return
-        val length = player.duration.takeIf { it > 0 } ?: lengthMs
-        positions.put(taskId, Watched(player.currentPosition, length, System.currentTimeMillis()))
+        val active = controller ?: return
+        val length = active.duration.takeIf { it > 0 } ?: lengthMs
+        positions.put(taskId, Watched(active.currentPosition, length, System.currentTimeMillis()))
     }
 
-    DisposableEffect(player) {
-        player.setMediaItem(
-            MediaItem.Builder()
-                .setUri(source.uri)
-                .apply { StreamMime.forMedia3(source.mimeType)?.let { setMimeType(it) } }
-                .build()
+    // Connect to PlaybackService through MediaController so audio keeps playing in the background and
+    // lock-screen / notification controls stay live when the screen locks or the user switches apps.
+    DisposableEffect(context, taskId) {
+        var disposed = false
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val controllerListener = object : MediaController.Listener {
+            override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+                sleep = PlaybackCommands.sleepTimerFromBundle(extras)
+                PlaybackCommands.failureSentenceFromBundle(extras)?.let { failure = it }
+            }
+        }
+        val future = MediaController.Builder(nullSafeBindContext(context), token)
+            .setListener(controllerListener)
+            .buildAsync()
+        future.addListener(
+            {
+                if (disposed) return@addListener
+                val connected = runCatching { future.get() }.getOrNull() ?: return@addListener
+                controller = connected
+                sleep = PlaybackCommands.sleepTimerFromBundle(connected.sessionExtras)
+                val reused = bindControllerToTask(connected, taskId, startAtMs)
+                if (reused) {
+                    val size = connected.videoSize
+                    if (size.width > 0 && size.height > 0) {
+                        videoTall = isTallVideo(size.width, size.height, 0, size.pixelWidthHeightRatio)
+                    }
+                    speed = connected.playbackParameters.speed
+                    loop = connected.repeatMode == Player.REPEAT_MODE_ONE
+                    atMsState.longValue = connected.currentPosition.coerceAtLeast(0L)
+                    lengthMs = connected.duration.takeIf { it > 0 } ?: lengthMs
+                }
+            },
+            ContextCompat.getMainExecutor(context),
         )
+        onDispose {
+            disposed = true
+            controller = null
+            MediaController.releaseFuture(future)
+        }
+    }
+
+    DisposableEffect(controller) {
+        val active = controller ?: return@DisposableEffect onDispose {}
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 status = PlayerStatus.FAILED
-                val format = (error as? ExoPlaybackException)?.rendererFormat
-                val track = PlaybackFailure.Track(format?.sampleMimeType, format?.width, format?.height)
-                failure = PlaybackFailure.sentence(error.errorCode, track)
-                app.eventLog.record(ChayaEvent.CaughtException("player", PlaybackFailure.diagnostic(error.errorCodeName, track)))
+                failure = PlaybackCommands.failureSentenceFromBundle(active.sessionExtras)
+                    ?: PlaybackFailure.sentence(error.errorCode, PlaybackFailure.Track(null, null, null))
             }
 
             override fun onRenderedFirstFrame() {
@@ -354,48 +373,24 @@ private fun PlayerScreenContent(
                     videoTall = isTallVideo(videoSize.width, videoSize.height, 0, videoSize.pixelWidthHeightRatio)
                 }
             }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                // "End of video" on the sleep timer: it has ended, so the timer is done
-                if (playbackState == Player.STATE_ENDED && sleep == SleepTimer.EndOfVideo) sleep = SleepTimer.Off
-            }
         }
-        player.addListener(listener)
-        (startAtMs ?: positions.watched.value[taskId]?.resumeAtMs)?.takeIf { it > 0 }?.let { player.seekTo(it) }
-        player.prepare()
-        player.playWhenReady = true
-        onDispose {
-            keepWhere()
-            player.removeListener(listener)
-            player.release()
-        }
-    }
-
-    // Leaving the app pauses it, and keeps where it was left
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                player.pause()
-                keepWhere()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        active.addListener(listener)
+        onDispose { active.removeListener(listener) }
     }
 
     // The bar follows the video: read four times a second, ten while subtitles show, so a line comes on time
-    LaunchedEffect(player) {
+    LaunchedEffect(controller) {
+        val active = controller ?: return@LaunchedEffect
         while (true) {
-            val pos = player.currentPosition
+            val pos = active.currentPosition
             atMsState.longValue = pos
-            lengthMs = player.duration.takeIf { it > 0 } ?: lengthMs
+            lengthMs = active.duration.takeIf { it > 0 } ?: lengthMs
             if (shouldAutoPauseClip(activePlayingClip, pos)) {
-                player.pause()
+                active.pause()
                 playingClip = null
             }
             if (status != PlayerStatus.FAILED) {
-                val going = player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+                val going = active.isPlaying || (active.playWhenReady && active.playbackState == Player.STATE_BUFFERING)
                 status = if (going) PlayerStatus.PLAYING else PlayerStatus.PAUSED
             }
             delay(if (hasSubtitles) 100 else 250)
@@ -459,6 +454,16 @@ private fun PlayerScreenContent(
         activity?.requestedOrientation = turn.orientation
     }
     val turn: () -> Unit = { turnTo(layout.turn(videoTall)) }
+    // Explicitly closing the player (Back or Close) stops PlaybackService so sound never keeps playing
+    // with no in-app way to stop it; pressing Home or locking the screen keeps background audio going.
+    val leavePlayer: () -> Unit = {
+        controller?.let { active ->
+            keepWhere()
+            active.sendCustomCommand(PlaybackCommands.STOP_PLAYBACK, Bundle.EMPTY)
+        }
+        onNavigateBack()
+    }
+    BackHandler(enabled = !layout.fullScreen && !locked) { leavePlayer() }
     // Back in full screen leaves full screen, upright at once, as YouTube's does; it used to close the player, which
     // left the phone turned for a moment after
     BackHandler(enabled = layout.fullScreen && !locked) { turnTo(PlayerTurn.EXIT) }
@@ -466,17 +471,9 @@ private fun PlayerScreenContent(
     BackHandler(enabled = locked) { locked = false }
 
     // The speed chosen, or 2× while the picture is held; Loop video, unless the sleep timer stops at its end
-    LaunchedEffect(speed, holding) { player.setPlaybackSpeed(if (holding) HOLD_SPEED else speed) }
-    LaunchedEffect(loop, sleep) {
-        player.repeatMode = if (loop && sleep != SleepTimer.EndOfVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-    }
-    // A sleep timer of some minutes pauses the video when it runs out
-    LaunchedEffect(sleep) {
-        val timer = sleep as? SleepTimer.At ?: return@LaunchedEffect
-        delay((timer.atMs - SystemClock.elapsedRealtime()).coerceAtLeast(0))
-        player.pause()
-        keepWhere()
-        sleep = SleepTimer.Off
+    LaunchedEffect(controller, speed, holding) { controller?.setPlaybackSpeed(if (holding) HOLD_SPEED else speed) }
+    LaunchedEffect(controller, loop, sleep) {
+        controller?.repeatMode = if (loop && sleep != SleepTimer.EndOfVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
     // The unlock button shows for a moment after a touch; a double-tap streak shows until it stops growing
     LaunchedEffect(lockHint) {
@@ -494,28 +491,34 @@ private fun PlayerScreenContent(
     val currentLengthMs by rememberUpdatedState(lengthMs)
     val currentToggleSubtitles by rememberUpdatedState(toggleSubtitles)
     val currentTurn by rememberUpdatedState(turn)
-    val controls = remember(player) {
+    val controls = remember(controller) {
         ControlActions(
             onSeeking = { seekingState.value = it; touched = System.currentTimeMillis() },
             onSeekDone = {
-                seekingState.value?.let { player.seekTo((it * currentLengthMs).toLong()) }
+                seekingState.value?.let { controller?.seekTo((it * currentLengthMs).toLong()) }
                 seekingState.value = null
             },
             onBack = {
-                player.seekTo((player.currentPosition - SKIP_MS).coerceAtLeast(0))
+                controller?.let { active ->
+                    active.seekTo((active.currentPosition - SKIP_MS).coerceAtLeast(0))
+                }
                 touched = System.currentTimeMillis()
             },
             onForward = {
-                player.seekTo((player.currentPosition + SKIP_MS).coerceAtMost(currentLengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
+                controller?.let { active ->
+                    active.seekTo((active.currentPosition + SKIP_MS).coerceAtMost(currentLengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
+                }
                 touched = System.currentTimeMillis()
             },
             onPlayPause = {
-                if (player.isPlaying) {
-                    player.pause()
-                    keepWhere()
-                } else {
-                    if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                    player.play()
+                controller?.let { active ->
+                    if (active.isPlaying) {
+                        active.pause()
+                        keepWhere()
+                    } else {
+                        if (active.playbackState == Player.STATE_ENDED) active.seekTo(0)
+                        active.play()
+                    }
                 }
                 touched = System.currentTimeMillis()
             },
@@ -631,8 +634,11 @@ private fun PlayerScreenContent(
                 // and fades with the screen, which a SurfaceView does not
                 factory = { ctx ->
                     (LayoutInflater.from(ctx).inflate(R.layout.stage_player_view, FrameLayout(ctx), false) as PlayerView).apply {
-                        this.player = player
+                        this.player = controller
                     }
+                },
+                update = { view ->
+                    if (view.player !== controller) view.player = controller
                 },
                 // Turned, the picture is drawn by a new view: the old one lets the player go
                 onRelease = { view -> view.player = null },
@@ -654,12 +660,14 @@ private fun PlayerScreenContent(
                     val next = SeekStreak.next(streak, side, SystemClock.elapsedRealtime())
                     streak = next
                     val end = lengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE
-                    player.seekTo((player.currentPosition + next.stepMs).coerceIn(0, end))
+                    controller?.let { active ->
+                        active.seekTo((active.currentPosition + next.stepMs).coerceIn(0, end))
+                    }
                     touched = System.currentTimeMillis()
                 },
                 onSkipBack = controls.onBack,
                 onSkipForward = controls.onForward,
-                onHoldChange = { held -> holding = if (held) player.isPlaying else false },
+                onHoldChange = { held -> holding = if (held) controller?.isPlaying == true else false },
             )
             streak?.let { shown ->
                 SeekStreakBubble(
@@ -704,7 +712,7 @@ private fun PlayerScreenContent(
                         title = displayTitle(task),
                         chapterTitle = { currentChapterProvider()?.let { chapters.getOrNull(it) }?.title },
                         canShare = task.filePath != null || task.exportedUri != null,
-                        onClose = onNavigateBack,
+                        onClose = leavePlayer,
                         onChapters = { showChapters = true },
                         onShare = { share(app, task) },
                         onSettings = { showSettings = true },
@@ -734,7 +742,7 @@ private fun PlayerScreenContent(
                     hasSubtitles = subtitles != null,
                     subtitlesShown = showSubtitles,
                     canShare = task.filePath != null || task.exportedUri != null,
-                    onClose = onNavigateBack,
+                    onClose = leavePlayer,
                     onHighlights = { showHighlights = true },
                     onTranslate = { showTranslate = true },
                     onSubtitles = toggleSubtitles,
@@ -762,7 +770,7 @@ private fun PlayerScreenContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = factsOf(task),
+                        text = playbackFactsOf(task),
                         color = NightMuted,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
@@ -795,10 +803,10 @@ private fun PlayerScreenContent(
                             choosingTo = index
                         },
                         currentLineProvider = currentLineProvider,
-                        onSeek = { player.seekTo(it) },
+                        onSeek = { controller?.seekTo(it) },
                         onFix = { index ->
                             // Held still while it is put right, so "said now" is where the person stopped it
-                            player.pause()
+                            controller?.pause()
                             fixing = index
                         },
                         // Clear of the controls floating at the foot
@@ -849,7 +857,7 @@ private fun PlayerScreenContent(
                         },
                         onFix = if (chosen.first == chosen.last) {
                             {
-                                player.pause()
+                                controller?.pause()
                                 fixing = chosen.first
                                 choosingFrom = null
                             }
@@ -901,7 +909,7 @@ private fun PlayerScreenContent(
             },
             onSaidNow = {
                 fixing = null
-                val at = player.currentPosition
+                val at = controller?.currentPosition ?: atMsState.longValue
                 val before = synced
                 val asked = if (before != null && saidNowStretches(before, fixingLine.start)) {
                     Retiming.Through(fixed = before, from = fixingLine.start, to = at)
@@ -1030,8 +1038,8 @@ private fun PlayerScreenContent(
             state = finding,
             onPlay = { highlight ->
                 showHighlights = false
-                player.seekTo(highlight.start)
-                player.play()
+                controller?.seekTo(highlight.start)
+                controller?.play()
             },
             onFind = { count -> app.highlights.start(taskId, displayTitle(task), count) },
             onStop = { app.highlights.stop(taskId) },
@@ -1083,11 +1091,11 @@ private fun PlayerScreenContent(
             videoId = taskId,
             file = source.uri.takeIf { source.cached == null },
             onPlay = { played ->
-                player.seekTo(played.start)
-                player.play()
+                controller?.seekTo(played.start)
+                controller?.play()
                 playingClip = played
             },
-            onSeek = { player.seekTo(it) },
+            onSeek = { controller?.seekTo(it) },
             onChange = { changed ->
                 keepClips(Clips.change(clips, changed, duration))
             },
@@ -1184,7 +1192,7 @@ private fun PlayerScreenContent(
             chapters = chapters,
             currentChapterProvider = currentChapterProvider,
             onSeek = { at ->
-                player.seekTo(at)
+                controller?.seekTo(at)
                 showChapters = false
                 touched = System.currentTimeMillis()
             },
@@ -1200,7 +1208,10 @@ private fun PlayerScreenContent(
             onLoop = { loop = it },
             sleep = sleep,
             nowMs = SystemClock.elapsedRealtime(),
-            onSleep = { sleep = it },
+            onSleep = { next ->
+                sleep = next
+                controller?.sendCustomCommand(PlaybackCommands.SET_SLEEP_TIMER, PlaybackCommands.sleepTimerBundle(next))
+            },
             onLock = {
                 showSettings = false
                 controlsShown = false
@@ -1746,24 +1757,34 @@ internal fun RoundButton(onClick: () -> Unit, label: String, content: @Composabl
     )
 }
 
-/** What plays: a saved file from the file; a stream saved only in Media3's cache through that cache. */
-private data class Source(
-    val uri: Uri,
-    val mimeType: String?,
-    /** How Media3's cache is read, for a stream only the cache holds. */
-    val cached: DownloadManager.StreamPlayback? = null,
-)
-
-private fun sourceOf(app: ChayaApplication, task: DownloadTask): Source? {
-    // A file is read for what it is: a stream saved as one MP4 still carries the stream's type
-    task.filePath?.let(::File)?.takeIf { it.isFile }?.let { return Source(it.toUri(), null) }
-    task.exportedUri?.let { return Source(it.toUri(), null) }
-    return app.downloadManager.streamPlaybackFor(task.id)?.let { Source(it.uri, it.mimeType, it) }
+/**
+ * Binds a connected [MediaController] to [taskId].
+ *
+ * Returns `true` if [PlaybackService] already holds [taskId] (e.g. returning from the media
+ * notification or rotating the screen) so playback continues uninterrupted; otherwise dispatches
+ * [PlaybackCommands.PLAY_TASK] and returns `false`.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun bindControllerToTask(
+    controller: MediaController,
+    taskId: Long,
+    startAtMs: Long?,
+): Boolean {
+    val alreadyLoaded = controller.currentMediaItem?.mediaId == taskId.toString() &&
+        controller.playbackState != Player.STATE_IDLE
+    if (alreadyLoaded) {
+        if (startAtMs != null) {
+            controller.seekTo(startAtMs)
+            controller.play()
+        }
+        return true
+    }
+    controller.sendCustomCommand(
+        PlaybackCommands.PLAY_TASK,
+        PlaybackCommands.playTaskArgs(taskId, startAtMs),
+    )
+    return false
 }
-
-/** "YouTube · 1080p": where it came from, and its quality when known; "On this phone" for the person's own. */
-private fun factsOf(task: DownloadTask): String =
-    if (task.isOwn) "On this phone" else listOfNotNull(siteOf(task).takeIf { it != SourceSite.OTHER }?.label, task.qualityHeight?.takeIf { it >= 144 }?.let { "${it}p" }).joinToString(" · ")
 
 private fun openElsewhere(app: ChayaApplication, task: DownloadTask) {
     val intent = app.downloadManager.openIntentFor(task) ?: return

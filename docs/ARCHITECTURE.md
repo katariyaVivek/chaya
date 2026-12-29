@@ -362,16 +362,29 @@ faster than APKs ship, so the app fetches newer releases itself.
   reason on its card and *Save as MP4* in its menu; streams downloaded before this have the same.
   The saving phase is kept in memory, like an archive's counts: an app killed mid-export brings the
   task back paused, and resuming finds every piece cached and saves it again.
-- **Saved videos play in Chaya** (`ui/player/PlayerScreen.kt`, Stage's phone player): a file from the
-  file (read for what it is, since a stream saved as MP4 keeps the stream's type), a stream still only in
-  the cache through the cache, as above. Pictures, sound and ZIPs open as before (`playsInChaya`). Where
-  playback stopped is kept per download (`PlaybackPositions`, `Watched`): the player starts there unless it
-  was in the first 5 seconds or the last 10, Home's deck leads with the video left part-way (*You stopped
-  at 4:12*), and deleting a download forgets it. The layout is one value (`PlayerLayout`: `UPRIGHT`, `ACROSS`, `TALL`), from
-  the screen's shape and whether a tall video was put full screen; `PlayerTurn` says what full screen and Back do to the
-  phone. The rules behind the gestures and settings are pure and tested (`PlayerModes.kt`: a video's shape, the double
-  taps' streak, the speeds, the sleep timer); the speed (2× while the picture is held), Loop video and the sleep timer
-  are applied to the ExoPlayer from Compose state.
+- **Saved videos play in Chaya** (`ui/player/PlayerScreen.kt`, `ui/player/PlaybackService.kt`, Stage's phone player):
+  `PlaybackService` (a Media3 `MediaSessionService` with `foregroundServiceType="mediaPlayback"`) owns the single
+  `ExoPlayer` and `MediaSession`, configured with decoder fallback, `USAGE_MEDIA` / `AUDIO_CONTENT_TYPE_MOVIE` audio
+  focus, becoming-noisy pause (unplugging headphones), and `C.WAKE_MODE_LOCAL` so audio continues with the screen off
+  and lock-screen / notification controls stay live. `PlayerScreen` connects through `MediaController` and does not
+  pause on `ON_PAUSE`; explicitly leaving the player with Back or Close stops `PlaybackService` so sound never plays
+  with no way to stop it, and `onTaskRemoved` stops the service when paused or idle while keeping active playback alive.
+  `onConnect` refuses an app Android does not trust with media (no media control permission, no notification access).
+  Trusted external controllers (SystemUI, Bluetooth) can only control transport on the active session: `onConnect`
+  strips `COMMAND_SET_MEDIA_ITEM` / `COMMAND_CHANGE_MEDIA_ITEMS` and custom commands, `onAddMediaItems` and
+  `onSetMediaItems` reject arbitrary URIs, and `PlaybackService` only loads saved downloads by task id from
+  `DownloadManager` (a file from the file, a stream still only in Media3's cache through `DefaultMediaSourceFactory`,
+  waiting for `restored` after a process restart), attaching local-only poster artwork and a `sessionActivity`
+  `PendingIntent` targeting `MainActivity` with `OpenedDownloads.EXTRA_DOWNLOAD_ID` (which deduplicates an already-open
+  player screen). Pictures, sound and ZIPs open as before (`playsInChaya`). Where playback stopped is kept per download
+  (`PlaybackPositions`, `Watched`) by `PlaybackService` on pause, playback end, task switch, stop, `onTaskRemoved`, and
+  destroy: the player starts there unless it was in the first 5 seconds or the last 10, Home's deck leads with the
+  video left part-way (*You stopped at 4:12*), and deleting a download forgets it. The layout is one value
+  (`PlayerLayout`: `UPRIGHT`, `ACROSS`, `TALL`), from the screen's shape and whether a tall video was put full screen;
+  `PlayerTurn` says what full screen and Back do to the phone. The rules behind the gestures and settings are pure and
+  tested (`PlayerModes.kt`: a video's shape, the double taps' streak, the speeds, the sleep timer); the sleep timer
+  (`PlaybackSleepTimer`) runs inside `PlaybackService` so both timed countdowns and *End of video* pause playback and
+  persist `PlaybackPositions` even with the screen off, syncing state to `PlayerScreen` via session extras.
 - **Subtitles and the transcript** (`subtitles/`, a port of `chaya-core`'s `subtitles` with its tests): the engine
   lists a link's subtitles (`subtitles=True`), `Subtitles.pick` takes the language spoken as Windows does, and
   `DownloadManager` fetches them as the download starts, beside it and never in its way (`SubtitleStore`, by

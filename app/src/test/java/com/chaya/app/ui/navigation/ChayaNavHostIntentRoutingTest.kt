@@ -270,4 +270,25 @@ class ChayaNavHostIntentRoutingTest {
 
         assertEquals(Screen.Browser.route, composeRule.runOnIdle { nav.currentDestination?.route })
     }
+
+    @Test
+    fun `tapping notification for already-open Player video does not duplicate Player on back stack`() {
+        start(restored = true, downloads = listOf(videoTask))
+
+        OpenedDownloads.offer(videoTask.id)
+        composeRule.waitForIdle()
+        assertEquals(Screen.Player.route, composeRule.runOnIdle { nav.currentDestination?.route })
+        assertEquals(videoTask.id, composeRule.runOnIdle { nav.currentBackStackEntry?.arguments?.getLong(Screen.PLAYER_ARGS) })
+
+        // Tapping the media notification again while already on this video must not push a second Player.
+        OpenedDownloads.offer(videoTask.id)
+        composeRule.waitForIdle()
+        assertNull(OpenedDownloads.pending.value)
+        assertEquals(listOf("player:${videoTask.id}"), visitedRoutes)
+
+        // One Back returns directly to Home.
+        composeRule.runOnIdle { nav.popBackStack() }
+        composeRule.waitForIdle()
+        assertEquals(Screen.Home.route, composeRule.runOnIdle { nav.currentDestination?.route })
+    }
 }

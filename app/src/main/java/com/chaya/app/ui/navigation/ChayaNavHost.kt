@@ -130,7 +130,14 @@ internal fun PendingIntentEffects(
         OpenedDownloads.consume(id)
         val task = downloads.value.firstOrNull { it.id == id }
         when (val target = task?.let(::openTargetOf)) {
-            is SavedOpenTarget.Player -> navController.navigate(Screen.playerRoute(target.taskId))
+            is SavedOpenTarget.Player -> {
+                val currentPlayerId = navController.currentBackStackEntry
+                    ?.takeIf { it.destination.route == Screen.Player.route }
+                    ?.arguments?.getLong(Screen.PLAYER_ARGS)
+                if (currentPlayerId != target.taskId) {
+                    navController.navigate(Screen.playerRoute(target.taskId))
+                }
+            }
             is SavedOpenTarget.Pictures -> navController.navigate(Screen.pictureViewerRoute(target.taskId, target.post))
             is SavedOpenTarget.Zip -> navController.navigate(Screen.zipViewerRoute(target.taskId))
             is SavedOpenTarget.External, null -> navController.goTo(Place.LIBRARY)
