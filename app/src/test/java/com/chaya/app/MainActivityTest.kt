@@ -1,16 +1,24 @@
 package com.chaya.app
 
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Bundle
 import com.chaya.app.history.PagesToOpen
+import com.chaya.app.ui.player.PipAspectRatio
+import com.chaya.app.ui.player.PipConfig
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 
@@ -151,5 +159,99 @@ class MainActivityTest {
         assertSame(invalidIntent, activity.intent)
         assertEquals("https://example.com/warm-share", SharedLinks.pending.value)
         assertEquals(123L, OpenedDownloads.pending.value)
+    }
+
+    @Test
+    fun `manifest declares MainActivity with supportsPictureInPicture`() {
+        val manifest = java.io.File("src/main/AndroidManifest.xml").readText()
+        val activityBlock = Regex("""<activity\b[^>]*android:name="\.MainActivity"[^>]*>""").find(manifest)?.value
+        assertTrue("MainActivity entry not found in AndroidManifest.xml", activityBlock != null)
+        assertTrue(
+            "MainActivity must declare android:supportsPictureInPicture=\"true\"",
+            activityBlock!!.contains("""android:supportsPictureInPicture="true""""),
+        )
+        assertTrue(
+            "MainActivity must keep configChanges for seamless PiP transitions",
+            activityBlock.contains("screenSize") &&
+                activityBlock.contains("smallestScreenSize") &&
+                activityBlock.contains("screenLayout") &&
+                activityBlock.contains("orientation"),
+        )
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun `onUserLeaveHint enters PiP on Android 8-11 only when eligible on player`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
+
+        val controller = buildActivity(Intent(Intent.ACTION_MAIN)).create().start().resume()
+        val activity = controller.get()
+
+        // Not on player / ineligible: leaving does not enter PiP
+        activity.pipHost.updateConfig(PipConfig.Disabled)
+        controller.userLeaving()
+        assertFalse(activity.isInPictureInPictureMode)
+
+        // Actively playing video on player: leaving enters PiP on API 28
+        activity.pipHost.updateConfig(
+            PipConfig(
+                autoEnterEligible = true,
+                canEnterManually = true,
+                aspectRatio = PipAspectRatio.of(1920, 1080),
+            ),
+        )
+        controller.userLeaving()
+        assertTrue(activity.isInPictureInPictureMode)
+    }
+
+    @Test
+    fun `onUserLeaveHint does not manually enter PiP on Android 12+ where auto-enter applies`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
+
+        val controller = buildActivity(Intent(Intent.ACTION_MAIN)).create().start().resume()
+        val activity = controller.get()
+        activity.pipHost.updateConfig(
+            PipConfig(
+                autoEnterEligible = true,
+                canEnterManually = true,
+                aspectRatio = PipAspectRatio.of(1920, 1080),
+            ),
+        )
+
+        controller.userLeaving()
+        assertFalse(activity.isInPictureInPictureMode)
+    }
+
+    @Test
+    fun `onPictureInPictureModeChanged invokes dismiss callback only when closed at CREATED, not when expanded`() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
+
+        val controller = buildActivity(Intent(Intent.ACTION_MAIN)).create().start().resume()
+        val activity = controller.get()
+        var dismissed = 0
+        val unregister = activity.pipHost.setOnDismissed { dismissed++ }
+        try {
+            // Enter PiP
+            activity.onPictureInPictureModeChanged(true, Configuration())
+            assertTrue(activity.pipHost.inPictureInPictureMode.value)
+            assertEquals(0, dismissed)
+
+            // Expand back to full player (activity is still STARTED/RESUMED) -> must not pause/dismiss
+            activity.onPictureInPictureModeChanged(false, Configuration())
+            assertFalse(activity.pipHost.inPictureInPictureMode.value)
+            assertEquals(0, dismissed)
+
+            // Enter PiP again, then close the floating window (onStop -> CREATED before callback)
+            activity.onPictureInPictureModeChanged(true, Configuration())
+            controller.pause().stop()
+            activity.onPictureInPictureModeChanged(false, Configuration())
+            assertFalse(activity.pipHost.inPictureInPictureMode.value)
+            assertEquals(1, dismissed)
+        } finally {
+            unregister()
+        }
     }
 }

@@ -37,7 +37,12 @@ class PlayerSettingsViewsTest {
 
     private val asked = mutableListOf<Any>()
 
-    private fun showSheet(speed: Float = 1f, loop: Boolean = false, sleep: SleepTimer = SleepTimer.Off) {
+    private fun showSheet(
+        speed: Float = 1f,
+        loop: Boolean = false,
+        sleep: SleepTimer = SleepTimer.Off,
+        onPictureInPicture: (() -> Unit)? = null,
+    ) {
         composeRule.setContent {
             PlayerSettingsSheet(
                 speed = speed,
@@ -49,6 +54,7 @@ class PlayerSettingsViewsTest {
                 onSleep = { asked += it },
                 onLock = { asked += "lock" },
                 onDismiss = {},
+                onPictureInPicture = onPictureInPicture,
             )
         }
     }
@@ -97,6 +103,22 @@ class PlayerSettingsViewsTest {
         showSheet()
         composeRule.onNodeWithText("Lock screen").performClick()
         assertEquals(listOf<Any>("lock"), asked)
+    }
+
+    @Test
+    fun `picture-in-picture row is shown when supported and invokes its callback`() {
+        showSheet(onPictureInPicture = { asked += "pip" })
+        composeRule.onNodeWithText("Picture-in-picture")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performScrollTo()
+            .performClick()
+        assertEquals(listOf<Any>("pip"), asked)
+    }
+
+    @Test
+    fun `picture-in-picture row is omitted when unavailable (e_g_ sound-only or unsupported device)`() {
+        showSheet(onPictureInPicture = null)
+        composeRule.onNodeWithText("Picture-in-picture").assertDoesNotExist()
     }
 
     @Test

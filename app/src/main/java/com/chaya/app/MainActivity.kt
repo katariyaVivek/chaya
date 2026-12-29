@@ -1,6 +1,7 @@
 package com.chaya.app
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,6 +9,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,12 +19,18 @@ import com.chaya.app.browser.webSearchOf
 import com.chaya.app.history.PagesToOpen
 import com.chaya.app.ui.navigation.ChayaNavHost
 import com.chaya.app.ui.navigation.Screen
+import com.chaya.app.ui.player.ActivityPlayerPipHost
+import com.chaya.app.ui.player.LocalPlayerPipHost
+import com.chaya.app.ui.player.PipConfig
 import com.chaya.app.ui.theme.ChayaTheme
 
 class MainActivity : ComponentActivity() {
+    internal val pipHost: ActivityPlayerPipHost by lazy { ActivityPlayerPipHost(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pipHost.onPictureInPictureModeChanged(isInPictureInPictureMode, lifecycle.currentState)
         // Not again after a rotation: the same share would open its sheet a second time.
         if (savedInstanceState == null) {
             takeSharedLink(intent)
@@ -44,10 +52,31 @@ class MainActivity : ComponentActivity() {
                 )
                 onDispose {}
             }
-            ChayaTheme(darkTheme = dark) {
-                ChayaNavHost(navController = navController)
+            DisposableEffect(route) {
+                if (route != Screen.Player.route) {
+                    pipHost.updateConfig(PipConfig.Disabled)
+                }
+                onDispose {}
+            }
+            CompositionLocalProvider(LocalPlayerPipHost provides pipHost) {
+                ChayaTheme(darkTheme = dark) {
+                    ChayaNavHost(navController = navController)
+                }
             }
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        pipHost.onUserLeaveHint()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipHost.onPictureInPictureModeChanged(isInPictureInPictureMode, lifecycle.currentState)
     }
 
     /** A share arriving while Chaya is already open (the activity is single-task). */
