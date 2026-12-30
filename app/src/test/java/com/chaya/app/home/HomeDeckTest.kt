@@ -40,6 +40,7 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.theme.ChayaTheme
+import com.chaya.app.update.AppUpdateState
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
@@ -68,6 +69,7 @@ class HomeDeckTest {
     private var watched by mutableStateOf<Map<Long, Watched>>(emptyMap())
     private var seenAt by mutableStateOf(0L)
     private var fontScale by mutableStateOf(1f)
+    private var updateState by mutableStateOf<AppUpdateState>(AppUpdateState.Unknown)
 
     private fun task(id: Long, state: DownloadState = DownloadState.COMPLETED, title: String = "Video $id") = DownloadTask(
         id = id, url = "https://cdn.example/$id", pageUrl = "https://www.youtube.com/watch?v=$id", fileName = "$title.mp4",
@@ -85,8 +87,10 @@ class HomeDeckTest {
                         onPlace = { events += "place $it" },
                         actions = DownloadActions(play = { events += "play $it" }, resume = { events += "again $it" }, pause = { events += "pause $it" }),
                         watched = watched,
+                        onOpenSettings = { events += "settings" },
                         failuresSeenAt = seenAt,
                         onFailuresSeen = { seenAt = now },
+                        updateState = updateState,
                     )
                 }
             }
@@ -487,5 +491,45 @@ class HomeDeckTest {
         composeRule.onNodeWithTag(DECK_TEXT_FEATHER_TAG, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag(DECK_TEXT_BAND_TAG, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag(DECK_PROGRESS_TRACK_TAG, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `Home Settings button shows the signal dot and update spoken name only for Available`() {
+        composeRule.setContent(home)
+
+        for (hiddenState in listOf(
+            AppUpdateState.Unknown,
+            AppUpdateState.UpToDate,
+            AppUpdateState.Failed("offline"),
+        )) {
+            updateState = hiddenState
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(HOME_SETTINGS_UPDATE_DOT_TAG, useUnmergedTree = true).assertDoesNotExist()
+            composeRule.onNodeWithContentDescription("Settings").assertIsDisplayed()
+        }
+
+        updateState = AppUpdateState.Available(
+            version = "0.7.0",
+            releaseUrl = "https://github.com/katariyaVivek/chaya/releases/tag/v0.7.0",
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(HOME_SETTINGS_UPDATE_DOT_TAG, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Settings, Chaya 0.7.0 available").assertIsDisplayed().performClick()
+        assertEquals(listOf("settings"), events)
+    }
+
+    @Test
+    fun `update indicator on Settings keeps the two suns failure indicator independent`() {
+        tasks = listOf(task(8, DownloadState.FAILED), task(1))
+        updateState = AppUpdateState.Available(
+            version = "0.7.0",
+            releaseUrl = "https://github.com/katariyaVivek/chaya/releases/tag/v0.7.0",
+        )
+        composeRule.setContent(home)
+
+        composeRule.onNodeWithContentDescription("Nothing is saving, 1 didn't save").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Settings, Chaya 0.7.0 available").assertIsDisplayed()
+        composeRule.onNodeWithTag(HOME_SETTINGS_UPDATE_DOT_TAG, useUnmergedTree = true).assertIsDisplayed()
     }
 }

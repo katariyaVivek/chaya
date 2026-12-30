@@ -1,5 +1,9 @@
 package com.chaya.app.settings
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +24,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.chaya.app.BuildConfig
 import com.chaya.app.ChayaApplication
 import com.chaya.app.speech.SpeechModel
@@ -42,6 +48,8 @@ import com.chaya.app.ui.player.SpeechModelsDialog
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.ThemeMode
+import com.chaya.app.update.AppUpdateChecker
+import com.chaya.app.update.AppUpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,7 +66,9 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
 ) {
-    val app = LocalContext.current.applicationContext as ChayaApplication
+    val context = LocalContext.current
+    val app = context.applicationContext as ChayaApplication
+    val updateState by app.appUpdateState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var appearanceOpen by remember { mutableStateOf(false) }
@@ -72,6 +82,14 @@ fun SettingsScreen(
         onAiModel = onOpenAiModel,
         onSpeechModels = { speechModelsOpen = true },
         onDiagnostics = onOpenDiagnostics,
+        updateState = updateState,
+        onOpenUpdate = { releaseUrl ->
+            openUpdateRelease(context, releaseUrl) {
+                scope.launch {
+                    snackbarHostState.showSnackbar(NO_BROWSER_FOR_UPDATE_MESSAGE)
+                }
+            }
+        },
     )
 
     if (appearanceOpen) {
@@ -104,6 +122,8 @@ internal fun SettingsContent(
     onAiModel: () -> Unit,
     onSpeechModels: () -> Unit,
     onDiagnostics: () -> Unit,
+    updateState: AppUpdateState = AppUpdateState.Unknown,
+    onOpenUpdate: (String) -> Unit = {},
 ) {
     Scaffold(
         topBar = { ScreenHeader("Settings", onBack = onNavigateBack) },
@@ -113,6 +133,14 @@ internal fun SettingsContent(
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         ) {
+            if (updateState is AppUpdateState.Available) {
+                SettingRow(
+                    icon = ChayaIcons.Download,
+                    title = "Chaya ${updateState.version} is available",
+                    detail = "Open the release page on GitHub",
+                    onClick = { onOpenUpdate(updateState.releaseUrl) },
+                )
+            }
             SettingRow(ChayaIcons.Appearance, "Appearance", themeMode.label, onAppearance)
             SettingRow(ChayaIcons.Sparkle, "AI model", "Your own model, for translation and highlights", onAiModel)
             SettingRow(ChayaIcons.Sound, "Speech models", "The models on this phone that make subtitles", onSpeechModels)
@@ -149,5 +177,25 @@ private fun SettingRow(icon: ImageVector, title: String, detail: String, onClick
             Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+internal const val NO_BROWSER_FOR_UPDATE_MESSAGE = "No browser on this phone can open the release page"
+
+internal fun openUpdateRelease(
+    context: Context,
+    releaseUrl: String,
+    onNoBrowser: () -> Unit,
+) {
+    val validatedUrl = AppUpdateChecker.validateReleaseUrl(releaseUrl)
+    val intent = Intent(Intent.ACTION_VIEW, validatedUrl.toUri()).apply {
+        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        onNoBrowser()
+    } catch (_: SecurityException) {
+        onNoBrowser()
     }
 }

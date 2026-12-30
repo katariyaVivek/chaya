@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.os.Build
 import android.os.StrictMode
+import androidx.annotation.VisibleForTesting
 import com.chaya.app.adblock.AdBlockSettings
 import com.chaya.app.adblock.AdBlocker
 import com.chaya.app.adblock.FilterLists
@@ -23,13 +24,19 @@ import com.chaya.app.platform.WebViewSignIn
 import com.chaya.app.torrent.LibtorrentDownloader
 import com.chaya.app.torrent.TorrentDownloader
 import com.chaya.app.ui.theme.ThemeSettings
+import com.chaya.app.update.AppUpdateChecker
+import com.chaya.app.update.AppUpdateState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -64,6 +71,19 @@ class ChayaApplication : Application() {
     val engineUpdater: EngineUpdater by lazy {
         EngineUpdater(engineSets, compile = platformEngine::compileWheel, installedVersion = platformEngine::installedVersion)
     }
+
+    /** Checks GitHub Releases at most once a day for a newer Android release of Chaya. */
+    val appUpdateChecker: AppUpdateChecker by lazy {
+        AppUpdateChecker(
+            installedVersion = BuildConfig.VERSION_NAME,
+            cacheFile = File(filesDir, "app_update.json"),
+        )
+    }
+
+    private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Unknown)
+
+    /** Latest known Android app update state; starts from cachedState() off the main thread. */
+    val appUpdateState: StateFlow<AppUpdateState> = _appUpdateState.asStateFlow()
 
     /** Work that outlives any screen: restoring downloads, the engine's daily check. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -255,6 +275,8 @@ class ChayaApplication : Application() {
             networkMonitor = networkMonitor,
             torrents = if (TorrentDownloader.runsOn()) LibtorrentDownloader() else null,
         )
+        // Read any cached Android update off the main thread so a known update shows straight away.
+        loadCachedAppUpdateState()
         // Sweep any orphaned sign-in cookie files left by a killed process before restoring downloads
         // (off the main thread so debug StrictMode does not flag startup disk I/O), then start the
         // subtitle pipeline coordinator lazily once an in-flight pipeline exists (avoids initializing
@@ -288,6 +310,52 @@ class ChayaApplication : Application() {
     }
 
     private val engineCheckStarted = AtomicBoolean(false)
+    private val appUpdateCheckStarted = AtomicBoolean(false)
+
+    @VisibleForTesting
+    internal var appUpdateDelayMillis: Long = APP_UPDATE_CHECK_DELAY_MILLIS
+
+    @VisibleForTesting
+    internal var appUpdateCheckerOverride: AppUpdateChecker? = null
+
+    @VisibleForTesting
+    @Volatile
+    internal var cachedUpdateLoadJob: Job? = null
+
+    @VisibleForTesting
+    @Volatile
+    internal var appUpdateCheckJob: Job? = null
+
+    private fun currentAppUpdateChecker(): AppUpdateChecker = appUpdateCheckerOverride ?: appUpdateChecker
+
+    /**
+     * Loads the cached update state off the main thread so a known update shows straight away without
+     * blocking startup or waiting for a network check.
+     */
+    @VisibleForTesting
+    internal fun loadCachedAppUpdateState(): Job {
+        val job = appScope.launch {
+            val cached = runCatching { currentAppUpdateChecker().cachedState() }.getOrNull() ?: return@launch
+            applyCachedUpdateState(cached)
+        }
+        cachedUpdateLoadJob = job
+        return job
+    }
+
+    @VisibleForTesting
+    internal fun resetAppUpdateForTests(
+        checker: AppUpdateChecker? = null,
+        delayMillis: Long = 0L,
+    ) {
+        cachedUpdateLoadJob?.cancel()
+        appUpdateCheckJob?.cancel()
+        cachedUpdateLoadJob = null
+        appUpdateCheckJob = null
+        appUpdateCheckerOverride = checker
+        appUpdateDelayMillis = delayMillis
+        appUpdateCheckStarted.set(false)
+        _appUpdateState.value = AppUpdateState.Unknown
+    }
 
     /**
      * Asks PyPI for a newer engine if a day has passed; once per run of the app, a little after the person opens
@@ -301,7 +369,37 @@ class ChayaApplication : Application() {
         }
     }
 
+    /**
+     * Asks GitHub Releases for a newer Android release if a day has passed; once per run of the app, a little
+     * after the person opens it (not from [onCreate], which also runs for a share, a notification action, or a test).
+     */
+    fun checkAppUpdateSoon() {
+        if (!appUpdateCheckStarted.compareAndSet(false, true)) return
+        appUpdateCheckJob = appScope.launch {
+            if (appUpdateDelayMillis > 0L) {
+                delay(appUpdateDelayMillis)
+            }
+            val checker = currentAppUpdateChecker()
+            runCatching { checker.cachedState() }.getOrNull()?.let(::applyCachedUpdateState)
+            val result = runCatching { checker.checkIfDue() }.getOrNull() ?: return@launch
+            applyUpdateCheckResult(result)
+        }
+    }
+
+    private fun applyCachedUpdateState(cached: AppUpdateState) {
+        _appUpdateState.update { current ->
+            if (current is AppUpdateState.Unknown) cached else current
+        }
+    }
+
+    private fun applyUpdateCheckResult(result: AppUpdateState) {
+        _appUpdateState.update { current ->
+            if (result is AppUpdateState.Failed && current is AppUpdateState.Available) current else result
+        }
+    }
+
     private companion object {
         const val ENGINE_CHECK_DELAY_MILLIS = 20_000L
+        const val APP_UPDATE_CHECK_DELAY_MILLIS = 20_000L
     }
 }

@@ -36,7 +36,9 @@ class MainActivity : ComponentActivity() {
             takeSharedLink(intent)
             takeOpenedDownload(intent)
         }
-        (application as ChayaApplication).checkEngineSoon()
+        val app = application as ChayaApplication
+        app.checkEngineSoon()
+        app.checkAppUpdateSoon()
         setContent {
             val mode by (application as ChayaApplication).themeSettings.mode.collectAsState()
             val dark = mode.isDark(isSystemInDarkTheme())

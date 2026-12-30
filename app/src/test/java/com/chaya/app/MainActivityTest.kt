@@ -7,13 +7,18 @@ import android.os.Bundle
 import com.chaya.app.history.PagesToOpen
 import com.chaya.app.ui.player.PipAspectRatio
 import com.chaya.app.ui.player.PipConfig
+import com.chaya.app.update.AppUpdateCache
+import com.chaya.app.update.AppUpdateChecker
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.io.File
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -28,10 +33,37 @@ class MainActivityTest {
 
     private val controllers = mutableListOf<ActivityController<MainActivity>>()
 
+    @Before
+    fun setUp() {
+        // Keep MainActivity tests completely offline so checkAppUpdateSoon() can never reach api.github.com.
+        val app = RuntimeEnvironment.getApplication() as ChayaApplication
+        val now = System.currentTimeMillis()
+        val cacheFile = File(app.cacheDir, "test_app_update_fresh.json")
+        AppUpdateCache(cacheFile).write(
+            AppUpdateCache.Entry(
+                checkedAtMillis = now,
+                etag = null,
+                latestVersion = null,
+                releaseUrl = null,
+            ),
+        )
+        app.resetAppUpdateForTests(
+            checker = AppUpdateChecker(
+                installedVersion = BuildConfig.VERSION_NAME,
+                cacheFile = cacheFile,
+                releaseUrl = "http://127.0.0.1:1/never-called".toHttpUrl(),
+                clock = { now },
+                requireHttps = false,
+            ),
+            delayMillis = 0L,
+        )
+    }
+
     @After
     fun tearDown() {
         controllers.forEach { runCatching { it.destroy() } }
         controllers.clear()
+        (RuntimeEnvironment.getApplication() as ChayaApplication).resetAppUpdateForTests()
         SharedLinks.pending.value?.let(SharedLinks::consume)
         OpenedDownloads.pending.value?.let(OpenedDownloads::consume)
         PagesToOpen.pending.value?.let(PagesToOpen::consume)
