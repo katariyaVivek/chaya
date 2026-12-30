@@ -94,7 +94,7 @@ test('a page found is read and saved in its own row, without opening it', async 
   await tick();
   assert.deepEqual(asked, [
     { url: 'https://a.example/story', useSignIn: false, page: true },
-    { url: 'https://a.example/story', choice: '720p', subtitlePlan: { makeSubtitles: false, targetLanguage: null }, page: true },
+    { url: 'https://a.example/story', choice: '720p', subtitlePlan: { makeSubtitles: false, targetLanguage: null }, useSignIn: false, page: true },
   ]);
 });
 
@@ -137,6 +137,67 @@ test("an album's songs and cover are counted and saved together", async (t) => {
   row.querySelector('.found__state .dl').click();
   await tick();
   assert.deepEqual(saved, [['post', true]]);
+});
+
+test("a result's row preserves useSignIn across Try again and download, while unsigned rows stay unsigned", async (t) => {
+  const url = 'https://www.youtube.com/watch?v=rowmember1';
+  const lookupCalls = [];
+  const downloadCalls = [];
+  let signedInAttempt = 0;
+
+  const { press, rows: [row] } = await searchFor(t, [found('rowmember', { url, link: true })], {
+    recognise_link: ({ text }) => ({
+      kind: 'media',
+      platform: 'youtube',
+      id: 'rowmember1',
+      url: text,
+      site: 'YouTube',
+      lookingFor: 'video',
+    }),
+    look_up: (args) => {
+      lookupCalls.push(args);
+      if (!args.useSignIn) {
+        return { kind: 'failed', reason: 'needs_login', message: 'This needs a signed-in account.', signIn: 'use' };
+      }
+      signedInAttempt += 1;
+      if (signedInAttempt === 1) {
+        return { kind: 'failed', reason: 'network', message: 'Check your connection.' };
+      }
+      return {
+        kind: 'found',
+        title: 'Row Members Video',
+        author: 'Creator',
+        duration: null,
+        thumbnail: null,
+        choices: [{ label: '720p', detail: 'MP4', audioOnly: false }],
+      };
+    },
+    download: (args) => {
+      downloadCalls.push(args);
+      return [];
+    },
+  });
+
+  await press(row, 'Save…');
+  assert.deepEqual(lookupCalls[0], { url, useSignIn: false, page: true });
+
+  await press(row, 'Use my sign-in');
+  assert.deepEqual(lookupCalls[1], { url, useSignIn: true, page: true });
+
+  await press(row, 'Try again');
+  assert.deepEqual(lookupCalls[2], { url, useSignIn: true, page: true });
+
+  row.querySelector('.card__save .dl').click();
+  await tick();
+  assert.deepEqual(downloadCalls, [
+    {
+      url,
+      choice: '720p',
+      subtitlePlan: { makeSubtitles: false, targetLanguage: null },
+      useSignIn: true,
+      page: true,
+    },
+  ]);
 });
 
 test('index.html exposes persistent polite atomic live regions on .files__looking and .found__state and replaces #find-files title with aria-describedby', () => {
