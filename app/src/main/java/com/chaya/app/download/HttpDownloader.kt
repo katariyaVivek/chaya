@@ -351,6 +351,7 @@ class HttpDownloader(
 
                     val append = resumed
                     var downloaded = if (resumed) from else 0L
+                    var pieceStart = downloaded
 
                     val buffer = ByteArray(64 * 1024)
                     var lastReportBytes = downloaded
@@ -366,19 +367,39 @@ class HttpDownloader(
                                 if (current.isCanceled() || transfer.cancelled) return null  // silent cancel
                                 if (read == -1) {
                                     val total = totalBytes
-                                    if (pieceBytes == null || total == null || downloaded >= total) break
+                                    if (resp.code != 206 || total == null || downloaded >= total) break
+                                    if (downloaded <= pieceStart) {
+                                        throw IOException("The server sent no bytes for bytes $downloaded-")
+                                    }
                                     // This piece is done; ask for the next one on a call cancel can reach.
-                                    if (piece !== resp) piece.close()
+                                    if (piece !== resp) {
+                                        piece.close()
+                                        piece = resp
+                                    }
+                                    val nextRange = if (pieceBytes != null) {
+                                        rangeFrom(downloaded, pieceBytes, total)
+                                    } else {
+                                        "bytes=$downloaded-"
+                                    }
                                     val next = client.newCall(
-                                        base.newBuilder().header("Range", rangeFrom(downloaded, pieceBytes, total)).build()
+                                        base.newBuilder().header("Range", nextRange).build()
                                     )
                                     transfer.remove(current)
                                     if (!transfer.add(next)) return null  // cancelled between pieces
                                     current = next
+                                    pieceStart = downloaded
                                     piece = next.execute()
                                     if (current.isCanceled() || transfer.cancelled) return null
                                     if (piece.code != 206) {
                                         throw IOException("HTTP ${piece.code}: ${piece.message} for bytes $downloaded-")
+                                    }
+                                    val rangeHeader = piece.header("Content-Range")
+                                    if (contentRangeStart(rangeHeader) != downloaded) {
+                                        throw IOException("The server answered a different range than asked for")
+                                    }
+                                    val pieceTotal = contentRangeTotal(rangeHeader)
+                                    if (pieceTotal != null && pieceTotal != total) {
+                                        throw IOException("The file size changed while downloading")
                                     }
                                     source = (piece.body ?: throw IOException("Empty response body")).source()
                                     continue
