@@ -129,6 +129,12 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 | [#495](https://github.com/katariyaVivek/chaya/pull/495), [#497](https://github.com/katariyaVivek/chaya/pull/497), [#498](https://github.com/katariyaVivek/chaya/pull/498) | A sign-in chosen for a link is kept when the link is looked up again, on both apps; the phone asks before a page saves a file nobody tapped for |
 | [#389](https://github.com/katariyaVivek/chaya/pull/389) | Search that forgives (both apps): words in any order and across a hyphen, and when nothing holds them, the nearest spelling, said to be a guess. The rules, how they were measured and what was turned down: [`FIND.md`](FIND.md) |
 
+## Merged since 0.6.0
+
+- **Saying when a newer Chaya is out, on the phone.** Done: once a day after opening, Chaya asks GitHub Releases
+  ([#500](https://github.com/katariyaVivek/chaya/pull/500)), shows a signal dot on Home's Settings button and a plain
+  row in Settings that opens the release page in the phone's browser, and documents it in the privacy policy.
+
 ## Next
 
 Both apps are level again (Android 0.6.0, Windows 0.4.0), but for torrents. New in both: *Find files*, which finds files on the
@@ -140,9 +146,6 @@ Library with the rest. Search plugins run sealed off on both (`PluginBox`, `box.
 choosing among a torrent's files, `.torrent` files and torrents on Windows could follow. ODCrawler's list has not grown since 2023 and its database dump is offline, so if its search goes
 too, Eyedex is the only index of open directories left and another is worth looking for. What could come next:
 
-- **Saying when a newer Chaya is out, on the phone.** The part that asks GitHub is in
-  ([#500](https://github.com/katariyaVivek/chaya/pull/500)), but nothing calls it yet. Left: the row in Settings, the
-  check after starting, and the privacy policy's words for it.
 - **Caption styles on the phone.** The phone makes subtitles with each word's time, as Windows does, and exports clips
   with subtitles drawn on, so Highlight, Karaoke, Pop and One at a time can follow (#155).
 - **Opening an editor project in the editors themselves.** The files are checked as XML and by the Windows tour, but

@@ -108,6 +108,7 @@ import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.PlayerBackdrop
 import com.chaya.app.ui.theme.ThemeMode
+import com.chaya.app.update.AppUpdateState
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -209,13 +210,29 @@ class ScreenPicturesTest {
             .copy(error = DownloadError.Network(java.io.IOException()))
     }
 
+    private val availableUpdate = AppUpdateState.Available(
+        version = "0.7.0",
+        releaseUrl = "https://github.com/katariyaVivek/chaya/releases/tag/v0.7.0",
+    )
+
     @Composable
-    private fun Home(tasks: List<DownloadTask>, watched: Map<Long, Watched> = emptyMap()) =
-        HomeContent(tasks = tasks, watched = watched, files = null, onPlace = {}, actions = DownloadActions())
+    private fun Home(
+        tasks: List<DownloadTask>,
+        watched: Map<Long, Watched> = emptyMap(),
+        updateState: AppUpdateState = AppUpdateState.Unknown,
+    ) = HomeContent(
+        tasks = tasks,
+        watched = watched,
+        files = null,
+        onPlace = {},
+        actions = DownloadActions(),
+        updateState = updateState,
+    )
 
     private val screens: List<Pair<String, @Composable (Look) -> Unit>> = listOf(
         "home-first" to { _ -> Home(emptyList()) },
         "home" to { _ -> Home(tasks) },
+        "home-update" to { _ -> Home(tasks + saving + failed, updateState = availableUpdate) },
         // A video left part-way leads, one is saving and one did not save
         "home-continue" to { _ -> Home(tasks + saving + failed, mapOf(3L to Watched(20_000, 90_000, 0))) },
         "home-sound" to { _ -> Home(tasks.filter { it.id == 5L }) },
@@ -230,6 +247,12 @@ class ScreenPicturesTest {
             SettingsContent(
                 if (look.dark) ThemeMode.DARK else ThemeMode.LIGHT, SnackbarHostState(), onNavigateBack = {}, onAppearance = {},
                 onAiModel = {}, onSpeechModels = {}, onDiagnostics = {},
+            )
+        },
+        "settings-update" to { look ->
+            SettingsContent(
+                if (look.dark) ThemeMode.DARK else ThemeMode.LIGHT, SnackbarHostState(), onNavigateBack = {}, onAppearance = {},
+                onAiModel = {}, onSpeechModels = {}, onDiagnostics = {}, updateState = availableUpdate,
             )
         },
         "history" to { _ ->

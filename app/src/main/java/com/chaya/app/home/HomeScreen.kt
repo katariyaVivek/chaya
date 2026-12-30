@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,8 +73,10 @@ import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.update.AppUpdateState
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.launch
@@ -99,6 +102,7 @@ fun HomeScreen(
     val app = LocalContext.current.applicationContext as ChayaApplication
     val watched by app.playbackPositions.watched.collectAsState()
     val restored by app.downloadManager.restored.collectAsState()
+    val updateState by app.appUpdateState.collectAsState()
     var failuresSeenAt by remember { mutableLongStateOf(viewModel.failuresSeenAt) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -133,6 +137,7 @@ fun HomeScreen(
             failuresSeenAt = viewModel.failuresSeenAt
         },
         snackbarHostState = snackbarHostState,
+        updateState = updateState,
     )
 }
 
@@ -149,6 +154,7 @@ internal fun HomeContent(
     failuresSeenAt: Long = 0L,
     onFailuresSeen: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    updateState: AppUpdateState = AppUpdateState.Unknown,
 ) {
     val today = rememberToday()
     val zone = remember(today) { ZoneId.systemDefault() }
@@ -197,6 +203,7 @@ internal fun HomeContent(
                 saving = saving,
                 // Nothing saved and nothing on its way: the mark stands large on the page instead
                 suns = items.isNotEmpty() || !saving.isEmpty,
+                updateState = updateState,
                 onOpenSaving = {
                     onFailuresSeen()
                     sheetOpen = true
@@ -306,12 +313,22 @@ internal val HomeFloatClearance = 64.dp
 /** The two suns' circle, a little larger than Settings': it is what Home is about. */
 private val SunsSize = 56.dp
 
+/** Test tag for the signal dot shown on Home's Settings button when an update is available. */
+internal const val HOME_SETTINGS_UPDATE_DOT_TAG = "home_settings_update_dot"
+
 /**
  * What floats at the top of Home, each piece on its own as Chaya's bar does at its foot: the two suns in the middle and
- * Settings at the end. The suns follow the downloads, and a dot on them says one did not save.
+ * Settings at the end. The suns follow the downloads, and a dot on them says one did not save; a signal dot on Settings
+ * says a newer Chaya is out on GitHub.
  */
 @Composable
-private fun TopFloats(saving: SavingNow, suns: Boolean, onOpenSaving: () -> Unit, onOpenSettings: () -> Unit) {
+private fun TopFloats(
+    saving: SavingNow,
+    suns: Boolean,
+    updateState: AppUpdateState,
+    onOpenSaving: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     val ground = MaterialTheme.colorScheme.background
     Box(
         modifier = Modifier
@@ -352,7 +369,25 @@ private fun TopFloats(saving: SavingNow, suns: Boolean, onOpenSaving: () -> Unit
                 }
             }
         }
-        Float(Modifier.align(Alignment.CenterEnd)) { HeaderButton(ChayaIcons.Settings, "Settings", onClick = onOpenSettings) }
+        Box(Modifier.align(Alignment.CenterEnd)) {
+            Float {
+                HeaderButton(
+                    ChayaIcons.Settings,
+                    description = "Settings" + if (updateState is AppUpdateState.Available) ", Chaya ${updateState.version} available" else "",
+                    onClick = onOpenSettings,
+                )
+            }
+            if (updateState.isUpdateAvailable) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(12.dp)
+                        .background(LocalChayaColors.current.signal, CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                        .testTag(HOME_SETTINGS_UPDATE_DOT_TAG),
+                )
+            }
+        }
     }
 }
 

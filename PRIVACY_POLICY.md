@@ -92,6 +92,8 @@ a new phone.
   deletes them all.
 - Newer copies of yt-dlp, yt-dlp-ejs and gallery-dl fetched from PyPI, and when they were checked:
   **on your phone only**, in app-private files.
+- When Chaya last checked GitHub for a newer Android release, the ETag from that response, and the
+  newest version seen with its release page link: **on your phone only**, in an app-private file.
 - Diagnostics (crash reports and an event log, with addresses stripped of any embedded credentials,
   query strings and fragments): **on your phone only**, in app-private files. Nothing is uploaded
   automatically; a report leaves the phone only when you tap Share.
@@ -149,6 +151,13 @@ Chaya talks only to the sites involved in what you do:
   files) to fetch one when they do. The requests carry no cookies and nothing about you, the links
   you look up or the pages you visit. Turn this off under Home › Settings › Diagnostics ›
   *Keep it up to date*.
+- to check for a newer Android release of Chaya, at most once a day a little after opening the app,
+  GitHub (`api.github.com`, where Chaya's releases are published) over HTTPS for the newest release.
+  Nothing else about you or your phone is sent beyond what any web request carries (your IP address,
+  to GitHub, with a minimal `Chaya` user agent and no cookies). Chaya keeps only when it last
+  checked, the ETag, and the newest version and release page link on your phone in an app-private
+  file. Chaya downloads and installs nothing by itself: when a newer version is out, Settings shows
+  a row that opens its release page in your browser if you tap it.
 - for *Make subtitles*, the first time a model is used, huggingface.co (and the server it sends the file from), to
   fetch whisper.cpp's Tiny or Base model, or NVIDIA's Parakeet model (as sherpa-onnx's author publishes it), which
   is then kept in the app's files. The request carries nothing about
