@@ -73,6 +73,8 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
 | **Find files by name** | Type a file's name, misspelled or not, and Chaya looks in eleven free places at once (open directories, the Internet Archive, YouTube, NASA, arXiv, F-Droid, torrents and more) and in the sites you list, the closest names or the newest first, then saves what you pick |
 | **Block ads** | EasyList, EasyPrivacy, uBlock Origin's, Peter Lowe's and AdGuard's lists block ad and tracker requests, hide ad boxes and run uBlock's scriptlets; Chaya's own guard stops pop-ups and redirects you did not tap for, and video ads are emptied before a player reads them; off for any site with one switch |
 | **Download** | Files over OkHttp with `Range` resume; HLS/DASH through Media3; a foreground service with progress, pause and cancel |
+| **Torrents** | On Android 9 and newer, from *Find files* or a magnet link, with pause and resume; shared only while downloading |
+| **Watch** | A player of Chaya's own: a video's sound goes on with the screen off or in another app, with lock-screen controls, and picture-in-picture |
 | **Keep** | Download history in Room with explicit migrations; finished files appear in your Movies, Music, Pictures or Downloads |
 
 ### Privacy by construction
@@ -87,8 +89,9 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
   ublockorigin.github.io, pgl.yoyo.org, filters.adtidy.org) with nothing about you attached; blocked requests never leave the device.
 - No analytics, no ads, no account, no server. Details in [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md).
 
-On its own, Chaya only checks GitHub for a newer version (at most once a day) and fetches fresh ad lists (about
-once a week, from the hosts above), sending nothing about you. Everything else it sends, it sends because you asked: a
+On its own, Chaya only checks for newer versions (Chaya for Windows of itself, on GitHub; the phone of its download
+engine, on PyPI; each about once a day) and fetches fresh ad lists (about once a week, from the hosts above), sending
+nothing about you. Everything else it sends, it sends because you asked: a
 link you look up, to the site it belongs to; a speech model, from Hugging Face, the first time you make subtitles;
 and, only if you set one up, a video's title and subtitles to the AI service you chose. The privacy policy says what
 each sends, and to whom.

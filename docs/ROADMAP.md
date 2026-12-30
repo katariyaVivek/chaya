@@ -125,6 +125,8 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 | [#178](https://github.com/katariyaVivek/chaya/pull/178), [#179](https://github.com/katariyaVivek/chaya/pull/179), [#201](https://github.com/katariyaVivek/chaya/pull/201), [#210](https://github.com/katariyaVivek/chaya/pull/210), [#244](https://github.com/katariyaVivek/chaya/pull/244), [#245](https://github.com/katariyaVivek/chaya/pull/245) | Subtitles by Gemini or a named service, asked for as a link is pasted; word-by-word looks on the phone; translations on their own; highlights removed one by one |
 | [#207](https://github.com/katariyaVivek/chaya/pull/207), [#209](https://github.com/katariyaVivek/chaya/pull/209) | 1440p and 4K joined on the phone; speed and time left |
 | [#161](https://github.com/katariyaVivek/chaya/pull/161), [#164](https://github.com/katariyaVivek/chaya/pull/164), [#249](https://github.com/katariyaVivek/chaya/pull/249), [#382](https://github.com/katariyaVivek/chaya/pull/382), [#387](https://github.com/katariyaVivek/chaya/pull/387), [#400](https://github.com/katariyaVivek/chaya/pull/400), [#401](https://github.com/katariyaVivek/chaya/pull/401) | The phone's player, bars, calmer look, Home as a deck, Back, and sites' own Download buttons |
+| [#486](https://github.com/katariyaVivek/chaya/pull/486), [#499](https://github.com/katariyaVivek/chaya/pull/499) | On the phone, a saved video's sound goes on in the background with lock-screen controls, and picture-in-picture |
+| [#495](https://github.com/katariyaVivek/chaya/pull/495), [#497](https://github.com/katariyaVivek/chaya/pull/497), [#498](https://github.com/katariyaVivek/chaya/pull/498) | A sign-in chosen for a link is kept when the link is looked up again, on both apps; the phone asks before a page saves a file nobody tapped for |
 | [#389](https://github.com/katariyaVivek/chaya/pull/389) | Search that forgives (both apps): words in any order and across a hyphen, and when nothing holds them, the nearest spelling, said to be a guess. The rules, how they were measured and what was turned down: [`FIND.md`](FIND.md) |
 
 ## Next
@@ -138,6 +140,9 @@ Library with the rest. Search plugins run sealed off on both (`PluginBox`, `box.
 choosing among a torrent's files, `.torrent` files and torrents on Windows could follow. ODCrawler's list has not grown since 2023 and its database dump is offline, so if its search goes
 too, Eyedex is the only index of open directories left and another is worth looking for. What could come next:
 
+- **Saying when a newer Chaya is out, on the phone.** The part that asks GitHub is in
+  ([#500](https://github.com/katariyaVivek/chaya/pull/500)), but nothing calls it yet. Left: the row in Settings, the
+  check after starting, and the privacy policy's words for it.
 - **Caption styles on the phone.** The phone makes subtitles with each word's time, as Windows does, and exports clips
   with subtitles drawn on, so Highlight, Karaoke, Pop and One at a time can follow (#155).
 - **Opening an editor project in the editors themselves.** The files are checked as XML and by the Windows tour, but
