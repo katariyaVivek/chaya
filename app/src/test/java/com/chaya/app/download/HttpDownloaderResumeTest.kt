@@ -949,4 +949,245 @@ class HttpDownloaderResumeTest {
         assertTrue(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
         assertEquals(listOf("bytes=32768-39999"), requests)
     }
+
+    // ---- bounded 206 resume continuation ---- //
+
+    @Test
+    fun `a resumed download served in bounded 206 windows fetches the rest with the same headers`() {
+        val body = bytes(10_000, salt = 11)
+        val seenUserAgents = Collections.synchronizedList(mutableListOf<String?>())
+        val seenCookies = Collections.synchronizedList(mutableListOf<String?>())
+        val seenReferers = Collections.synchronizedList(mutableListOf<String?>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                seenUserAgents += request.getHeader("User-Agent")
+                seenCookies += request.getHeader("Cookie")
+                seenReferers += request.getHeader("Referer")
+                val match = range?.let { Regex("""bytes=(\d+)-(\d*)""").find(it) }
+                    ?: return MockResponse().setBody(Buffer().write(body))
+                val start = match.groupValues[1].toInt()
+                val end = minOf(start + 3000 - 1, body.size - 1)
+                return MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $start-$end/${body.size}")
+                    .setBody(Buffer().write(body, start, end - start + 1))
+            }
+        }
+        val file = File(tempDir, "bounded.bin").also { it.writeBytes(body.copyOf(2000)) }
+        val done = CountDownLatch(1)
+        val result = AtomicReference<Result<File>?>(null)
+
+        HttpDownloader(chunkBytesFor = { null }).start(
+            taskId = 10L,
+            url = server.url("/file").toString(),
+            saveFile = file,
+            userAgent = "ChayaTest/1.0",
+            cookies = "sid=abc",
+            referer = "https://example.test/page",
+            fromBytes = 2000,
+            onProgress = { _, _ -> },
+            onComplete = { result.set(it); done.countDown() },
+        )
+
+        assertTrue("download never ended", done.await(10, TimeUnit.SECONDS))
+        assertTrue(result.get()?.exceptionOrNull()?.toString(), result.get()?.isSuccess == true)
+        assertArrayEquals(body, file.readBytes())
+        assertEquals(listOf("bytes=2000-", "bytes=5000-", "bytes=8000-"), requests)
+        assertEquals(listOf("ChayaTest/1.0", "ChayaTest/1.0", "ChayaTest/1.0"), seenUserAgents)
+        assertEquals(listOf("sid=abc", "sid=abc", "sid=abc"), seenCookies)
+        assertEquals(
+            listOf("https://example.test/page", "https://example.test/page", "https://example.test/page"),
+            seenReferers,
+        )
+    }
+
+    @Test
+    fun `a continuation 206 with a wrong Content-Range start fails without corrupting saved bytes`() {
+        val body = bytes(10_000, salt = 13)
+        val badChunk = bytes(3000, salt = 99)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                return when (range) {
+                    "bytes=2000-" -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 2000-4999/${body.size}")
+                        .setBody(Buffer().write(body, 2000, 3000))
+                    else -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 4000-6999/${body.size}")
+                        .setBody(Buffer().write(badChunk))
+                }
+            }
+        }
+        val file = File(tempDir, "bad-start.bin").also { it.writeBytes(body.copyOf(2000)) }
+
+        val result = download(HttpDownloader(chunkBytesFor = { null }), file, fromBytes = 2000)
+
+        assertTrue("wrong continuation start must fail", result.isFailure)
+        assertEquals(listOf("bytes=2000-", "bytes=5000-"), requests)
+        assertArrayEquals(body.copyOf(5000), file.readBytes())
+    }
+
+    @Test
+    fun `a continuation 206 with a changed total fails without corrupting saved bytes`() {
+        val body = bytes(10_000, salt = 17)
+        val badChunk = bytes(3000, salt = 77)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                return when (range) {
+                    "bytes=2000-" -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 2000-4999/${body.size}")
+                        .setBody(Buffer().write(body, 2000, 3000))
+                    else -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 5000-7999/${body.size + 2000}")
+                        .setBody(Buffer().write(badChunk))
+                }
+            }
+        }
+        val file = File(tempDir, "bad-total.bin").also { it.writeBytes(body.copyOf(2000)) }
+
+        val result = download(HttpDownloader(chunkBytesFor = { null }), file, fromBytes = 2000)
+
+        assertTrue("changed continuation total must fail", result.isFailure)
+        assertEquals(listOf("bytes=2000-", "bytes=5000-"), requests)
+        assertArrayEquals(body.copyOf(5000), file.readBytes())
+    }
+
+    @Test
+    fun `a continuation 206 with an empty body fails instead of looping forever`() {
+        val body = bytes(10_000, salt = 19)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                return when (range) {
+                    "bytes=2000-" -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 2000-4999/${body.size}")
+                        .setBody(Buffer().write(body, 2000, 3000))
+                    else -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 5000-7999/${body.size}")
+                        .setBody(Buffer())
+                }
+            }
+        }
+        val file = File(tempDir, "empty-continuation.bin").also { it.writeBytes(body.copyOf(2000)) }
+
+        val result = download(HttpDownloader(chunkBytesFor = { null }), file, fromBytes = 2000)
+
+        assertTrue("empty continuation body must fail", result.isFailure)
+        assertEquals(listOf("bytes=2000-", "bytes=5000-"), requests)
+        assertArrayEquals(body.copyOf(5000), file.readBytes())
+    }
+
+    @Test
+    fun `cancelling between bounded 206 continuation pieces stops silently`() {
+        val body = bytes(10_000, salt = 23)
+        val secondPieceArrived = CountDownLatch(1)
+        val releaseSecondPiece = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                return when (range) {
+                    "bytes=2000-" -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 2000-4999/${body.size}")
+                        .setBody(Buffer().write(body, 2000, 3000))
+                    else -> {
+                        secondPieceArrived.countDown()
+                        releaseSecondPiece.await(5, TimeUnit.SECONDS)
+                        MockResponse().setResponseCode(206)
+                            .setHeader("Content-Range", "bytes 5000-7999/${body.size}")
+                            .setBody(Buffer().write(body, 5000, 3000))
+                    }
+                }
+            }
+        }
+        val file = File(tempDir, "cancel-continuation.bin").also { it.writeBytes(body.copyOf(2000)) }
+        val client = OkHttpClient.Builder().build()
+        val downloader = HttpDownloader(client, chunkBytesFor = { null })
+        val completed = AtomicBoolean(false)
+
+        downloader.start(
+            taskId = 11L,
+            url = server.url("/file").toString(),
+            saveFile = file,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 2000,
+            onProgress = { _, _ -> },
+            onComplete = { completed.set(true) },
+        )
+
+        assertTrue("second piece was never asked for", secondPieceArrived.await(5, TimeUnit.SECONDS))
+        downloader.cancel(11L)
+        releaseSecondPiece.countDown()
+        awaitDispatcherDrain(client)
+
+        assertFalse("onComplete must not fire after cancel between pieces", completed.get())
+        assertEquals(listOf("bytes=2000-", "bytes=5000-"), requests)
+        assertArrayEquals(body.copyOf(5000), file.readBytes())
+    }
+
+    @Test
+    fun `a 206 resume with an unknown total completes at the end of the body`() {
+        val body = bytes(5000, salt = 29)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request.getHeader("Range").orEmpty()
+                return MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 2000-4999/*")
+                    .setBody(Buffer().write(body, 2000, 3000))
+            }
+        }
+        val file = File(tempDir, "unknown-total.bin").also { it.writeBytes(body.copyOf(2000)) }
+
+        val result = download(HttpDownloader(chunkBytesFor = { null }), file, fromBytes = 2000)
+
+        assertTrue(result.exceptionOrNull()?.toString(), result.isSuccess)
+        assertArrayEquals(body, file.readBytes())
+        assertEquals(listOf("bytes=2000-"), requests)
+    }
+
+    @Test
+    fun `a complete 200 answer without Content-Length or with gzip encoding still completes`() {
+        val body = bytes(4096, salt = 31)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request.getHeader("Range").orEmpty()
+                return when (request.path) {
+                    "/chunked" -> MockResponse().setResponseCode(200)
+                        .setChunkedBody(Buffer().write(body), 1024)
+                    else -> MockResponse().setResponseCode(200)
+                        .setHeader("Content-Encoding", "gzip")
+                        .setBody(Buffer().write(body))
+                }
+            }
+        }
+        val chunkedFile = File(tempDir, "chunked-200.bin")
+        val chunkedDone = CountDownLatch(1)
+        val chunkedResult = AtomicReference<Result<File>?>(null)
+        HttpDownloader(chunkBytesFor = { null }).start(
+            taskId = 12L,
+            url = server.url("/chunked").toString(),
+            saveFile = chunkedFile,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 0,
+            onProgress = { _, _ -> },
+            onComplete = { chunkedResult.set(it); chunkedDone.countDown() },
+        )
+        assertTrue("chunked 200 never ended", chunkedDone.await(10, TimeUnit.SECONDS))
+        assertTrue(chunkedResult.get()?.exceptionOrNull()?.toString(), chunkedResult.get()?.isSuccess == true)
+        assertArrayEquals(body, chunkedFile.readBytes())
+
+        val gzipFile = File(tempDir, "gzip-200.bin")
+        val gzipResult = download(HttpDownloader(chunkBytesFor = { null }), gzipFile, fromBytes = 0)
+        assertTrue(gzipResult.exceptionOrNull()?.toString(), gzipResult.isSuccess)
+        assertArrayEquals(body, gzipFile.readBytes())
+    }
 }
