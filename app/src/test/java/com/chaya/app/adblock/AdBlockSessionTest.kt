@@ -172,6 +172,18 @@ class AdBlockSessionTest {
     }
 
     @Test
+    fun `TalkBack link activation counts as a tap, while an unassisted script report does not`() {
+        val page = "https://www.news.example/story"
+        val unassisted = ScriptletBridge(session) { false }
+        unassisted.tap("https://cdn.example/clip.mp4", page, top = true)
+        assertFalse(session.personTappedWithin(5_000))
+
+        val talkBack = ScriptletBridge(session) { true }
+        talkBack.tap("https://cdn.example/clip.mp4", page, top = true)
+        assertTrue(session.personTappedWithin(5_000))
+    }
+
+    @Test
     fun `a page's own request begins it, so its first files are judged by it even before the WebView reports it`() {
         session.beginPage("https://friendly.example/")
 

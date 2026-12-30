@@ -66,15 +66,17 @@ class NavigationGuardTest {
     }
 
     @Test
-    fun `what a page does counts as the person's only soon after they touched it or opened an address`() {
-        assertFalse(guard.personActedWithin(15_000))
-        guard.fingerOnPage()
-        now += 14_000
-        assertTrue(guard.personActedWithin(15_000))
-        now += 2_000
-        assertFalse(guard.personActedWithin(15_000))
+    fun `a page download counts as asked only soon after a real tap, not after opening a page or any touch`() {
+        assertFalse(guard.personTappedWithin(5_000))
         guard.personNavigated()
-        assertTrue(guard.personActedWithin(15_000))
+        assertFalse("opening an address does not count as asking for a download", guard.personTappedWithin(5_000))
+        guard.fingerOnPage()
+        assertFalse("a raw touch (such as a scroll) does not count as a tap", guard.personTappedWithin(5_000))
+        guard.personTapped()
+        now += 4_000
+        assertTrue(guard.personTappedWithin(5_000))
+        now += 1_001
+        assertFalse(guard.personTappedWithin(5_000))
     }
 
     @Test

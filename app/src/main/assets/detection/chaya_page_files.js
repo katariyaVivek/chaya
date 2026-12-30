@@ -7,6 +7,11 @@
 // a time, only when WebView says that a download really began (PageFiles.kt). Nothing is sent unless it asks.
 (function () {
   'use strict';
+  // A frame from another site has no say in the page's files (PageFiles.kt checks too); the page's own frames do
+  function fromAnotherSite() {
+    try { return !window.top.document; } catch (e) { return true; }
+  }
+  if (window.top && window !== window.top && fromAnotherSite()) return;
   var app = window.ChayaFiles;
   if (!app || typeof app.postMessage !== 'function') return;
 

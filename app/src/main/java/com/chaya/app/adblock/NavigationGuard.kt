@@ -43,6 +43,8 @@ class NavigationGuard(
     private val taps = ArrayDeque<Tap>()
     /** When a finger last went down on or came up from the browser view: what lets [tapped] believe a report. */
     private var fingerAt = NEVER
+    /** When the person last tapped (not scrolled) or activated a link with a keyboard or TalkBack. */
+    private var tappedAt = NEVER
     /** When the person last tapped in the page, link or not. */
     private var touchedAt = NEVER
     /** When a navigation the person asked for (or one following it) last went ahead. */
@@ -60,9 +62,15 @@ class NavigationGuard(
         fingerAt = clock()
     }
 
-    /** Whether a finger was on the browser view, or the person opened an address, in the last [millis]. */
+    /** The person tapped the page (not a scroll) or activated a link with a keyboard or TalkBack. */
     @Synchronized
-    fun personActedWithin(millis: Long): Boolean = clock() - maxOf(fingerAt, openedAt) <= millis
+    fun personTapped() {
+        tappedAt = clock()
+    }
+
+    /** Whether the person tapped or activated something on the page in the last [millis]. */
+    @Synchronized
+    fun personTappedWithin(millis: Long): Boolean = clock() - tappedAt <= millis
 
     /**
      * The guard script saw the person tap: [target] is the address of the link or form tapped, empty for anything

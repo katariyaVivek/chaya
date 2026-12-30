@@ -1073,11 +1073,38 @@ class DownloadManager(
         write: suspend (OutputStream) -> Unit,
     ): Received = withContext(Dispatchers.IO) {
         ready.await()
-        if (freeBytes(saveDir) < sizeBytes + MIN_FREE_BYTES_TO_START) return@withContext Received.NO_ROOM
+        val available = freeBytes(saveDir)
+        if (sizeBytes < 0L || available < MIN_FREE_BYTES_TO_START || sizeBytes > available - MIN_FREE_BYTES_TO_START) {
+            return@withContext Received.NO_ROOM
+        }
         val file = reserveFileName(sanitizeKeepingExtension(fileName))
         val arriving = File("${file.path}$SAVING_SUFFIX")
         try {
-            arriving.outputStream().buffered().use { write(it) }
+            arriving.outputStream().buffered().use { buffered ->
+                val bounded = object : OutputStream() {
+                    private var written = 0L
+
+                    override fun write(b: Int) {
+                        if (written >= sizeBytes) throw IOException("file exceeded declared size")
+                        buffered.write(b)
+                        written++
+                    }
+
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        if (off < 0 || len < 0 || off > b.size - len) throw IndexOutOfBoundsException()
+                        if (len == 0) return
+                        if (len.toLong() > sizeBytes - written) throw IOException("file exceeded declared size")
+                        buffered.write(b, off, len)
+                        written += len
+                    }
+
+                    override fun flush() = buffered.flush()
+
+                    override fun close() = buffered.close()
+                }
+                write(bounded)
+                bounded.flush()
+            }
             if (arriving.length() != sizeBytes || !arriving.renameTo(file)) return@withContext Received.FAILED
             val now = System.currentTimeMillis()
             val task = DownloadTask(

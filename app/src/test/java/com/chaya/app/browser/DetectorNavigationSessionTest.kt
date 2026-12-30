@@ -12,6 +12,7 @@ import com.chaya.app.detection.PageMeta
 import com.chaya.app.model.DetectedMedia
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -45,6 +46,7 @@ class DetectorNavigationSessionTest {
     private val finishedEvents = mutableListOf<Pair<String, Long>>()
     private val visitedUrls = mutableListOf<String>()
     private val addressChanges = mutableListOf<String>()
+    private val pageDownloads = mutableListOf<PageDownload>()
     private var rendererGoneCount = 0
 
     private val stubDetectorJs = "(function (capability) { /* stub */ })"
@@ -56,6 +58,7 @@ class DetectorNavigationSessionTest {
         finishedEvents.clear()
         visitedUrls.clear()
         addressChanges.clear()
+        pageDownloads.clear()
         rendererGoneCount = 0
         generations.set(0L)
 
@@ -87,6 +90,7 @@ class DetectorNavigationSessionTest {
                     onEnterFullscreen = { _, _ -> },
                     onExitFullscreen = {},
                     onAddressChanged = { addressChanges += it },
+                    onDownload = { pageDownloads += it },
                 ),
             ),
             onVisited = { url, _ -> visitedUrls += url },
@@ -319,5 +323,32 @@ class DetectorNavigationSessionTest {
 
         bridge.onMediaDetectedWithType(cap, "https://site.example/after-crash.mp4", "video", "video/mp4")
         assertTrue(detectedMedia.isEmpty())
+    }
+
+    @Test
+    fun `a file's name survives the navigation that turns out to be its download, not one to another page`() {
+        val client = webView.webViewClient
+        val page = "https://site.example/page"
+        val file = "https://cdn.example/get?id=7"
+        client.onPageStarted(webView, page, null)
+        client.onPageCommitVisible(webView, page)
+        val listener = Shadows.shadowOf(webView).downloadListener
+        listener.onDownloadStart(file, "agent", null, "video/mp4", 0)
+        val files = pageDownloads.single().files
+
+        // A <a download="Clip.mp4"> link to another site: WebView navigates to it, then finds that it is a file.
+        files.heardFrom("""{"t":"offer","id":1,"url":"$file","name":"Clip.mp4","size":-1}""", page) {}
+        val request = mockk<WebResourceRequest>(relaxed = true) {
+            every { isForMainFrame } returns true
+            every { this@mockk.url } returns Uri.parse(file)
+            every { hasGesture() } returns true
+            every { isRedirect } returns false
+        }
+        assertFalse(client.shouldOverrideUrlLoading(webView, request))
+        assertEquals("Clip.mp4", runBlocking { files.offeredAt(file, 1L) }?.name)
+
+        // Another page really starting ends what this one offered.
+        client.onPageStarted(webView, "https://other.example/next", null)
+        assertNull(runBlocking { files.offeredAt(file, 1L) })
     }
 }

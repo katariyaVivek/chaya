@@ -9,12 +9,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.DownloadListener
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -1582,17 +1585,57 @@ internal fun createChayaWebView(
             super.loadUrl(url, additionalHttpHeaders)
         }
 
+        private val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+        private var tapDownX = 0f
+        private var tapDownY = 0f
+        private var trackingTap = false
+
         @SuppressLint("ClickableViewAccessibility") // Only notes the touch; ChayaWebView and WebView handle it.
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            val action = event.actionMasked
-            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) adBlock.fingerOnPage()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    adBlock.fingerOnPage()
+                    tapDownX = event.x
+                    tapDownY = event.y
+                    trackingTap = true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> trackingTap = false
+                MotionEvent.ACTION_MOVE -> if (trackingTap) {
+                    val dx = event.x - tapDownX
+                    val dy = event.y - tapDownY
+                    if (dx * dx + dy * dy > touchSlop * touchSlop) trackingTap = false
+                }
+                MotionEvent.ACTION_UP -> {
+                    adBlock.fingerOnPage()
+                    if (trackingTap) {
+                        val dx = event.x - tapDownX
+                        val dy = event.y - tapDownY
+                        if (dx * dx + dy * dy <= touchSlop * touchSlop) adBlock.personTapped()
+                    }
+                    trackingTap = false
+                }
+                MotionEvent.ACTION_CANCEL -> trackingTap = false
+            }
             return super.onTouchEvent(event)
         }
 
-        // A key that opens a link (a keyboard's Enter, a remote's centre button) counts as the person's touch.
+        // A key that opens a link (a keyboard's Enter, a remote's centre button) counts as the person's tap.
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            if (event.keyCode in OPENING_KEYS) adBlock.fingerOnPage()
+            if (event.keyCode in OPENING_KEYS &&
+                (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
+            ) {
+                adBlock.fingerOnPage()
+                adBlock.personTapped()
+            }
             return super.dispatchKeyEvent(event)
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+            if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+                adBlock.fingerOnPage()
+                adBlock.personTapped()
+            }
+            return super.performAccessibilityAction(action, arguments)
         }
     }
     return web.apply {
@@ -1604,6 +1647,7 @@ internal fun createChayaWebView(
         var lastVisited: String? = null
         // The page shown, from the moment it is; none in a tab opened for a link that turns out to be a file.
         var pageShown: String? = null
+        val pageFiles = PageFiles()
 
         fun visited(url: String, title: String) {
             if (url == lastVisited) return
@@ -1641,6 +1685,7 @@ internal fun createChayaWebView(
             activeDetectorSession = null
             bridge.invalidateNavigation()
             interceptor.invalidateNavigation()
+            // Not the files offered: this navigation may turn out to be the download of one. onPageStarted ends those.
             callbacks.onNavigationInvalidated()
         }
 
@@ -1696,13 +1741,12 @@ internal fun createChayaWebView(
         if (frameAgentJs.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             runCatching { WebViewCompat.addDocumentStartJavaScript(this, frameAgentJs, setOf("*")) }
         }
-        val pageFiles = PageFiles()
         if (pageFilesJs.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
             WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
         ) {
             runCatching {
-                WebViewCompat.addWebMessageListener(this, PageFiles.LISTENER, setOf("*")) { _, message, _, _, reply ->
-                    pageFiles.heard(message.data.orEmpty()) { reply.postMessage(it) }
+                WebViewCompat.addWebMessageListener(this, PageFiles.LISTENER, setOf("*")) { _, message, sourceOrigin, _, reply ->
+                    pageFiles.heardFrom(message.data.orEmpty(), sourceOrigin.toString()) { reply.postMessage(it) }
                 }
                 WebViewCompat.addDocumentStartJavaScript(this, pageFilesJs, setOf("*"))
             }
@@ -1717,7 +1761,7 @@ internal fun createChayaWebView(
                     mimeType = mimeType,
                     sizeBytes = length.takeIf { it > 0 },
                     // A tab without a page was opened by the person's tap, or for an address they gave
-                    asked = pageShown == null || adBlock.personActedWithin(ASKED_FOR_MILLIS),
+                    asked = pageShown == null || adBlock.personTappedWithin(ASKED_FOR_MILLIS),
                     inEmptyTab = pageShown == null,
                     files = pageFiles,
                 ),
@@ -1742,6 +1786,7 @@ internal fun createChayaWebView(
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 val pageUrl = url ?: run {
+                    pageFiles.beginNavigation(null)
                     invalidateDetectorNavigation()
                     return
                 }
@@ -1751,12 +1796,14 @@ internal fun createChayaWebView(
                     activeDetectorSession = null
                     bridge.invalidateNavigation()
                     interceptor.invalidateNavigation()
+                    pageFiles.beginNavigation(null)
                     return
                 }
 
                 // Revoke the outgoing document's capability now and wait for commit before minting the next one.
                 bridge.invalidateNavigation()
                 interceptor.beginNavigation(pageUrl, navigationGeneration)
+                pageFiles.beginNavigation(pageUrl)
                 activeDetectorSession = DetectorNavigationSession.Pending(
                     pageUrl = pageUrl,
                     navigationGeneration = navigationGeneration,
@@ -1822,6 +1869,9 @@ internal fun createChayaWebView(
                     if (verdict == NavigationGuard.Verdict.BLOCK_AND_OFFER) onBlocked(BlockedPage(target, popup = false))
                     return true
                 }
+                if (request.hasGesture() || (request.isRedirect && adBlock.personTappedWithin(ASKED_FOR_MILLIS))) {
+                    adBlock.personTapped()
+                }
                 invalidateDetectorNavigation()
                 return false
             }
@@ -1837,7 +1887,10 @@ internal fun createChayaWebView(
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                if (url != null && url != "about:blank") pageShown = url
+                if (url != null && url != "about:blank") {
+                    pageShown = url
+                    if (pageFiles.currentOrigin != PageFiles.originOf(url)) pageFiles.beginNavigation(url)
+                }
                 view?.let {
                     callbacks.onNavigationStateChanged(it.canGoBack(), it.canGoForward())
                 }
@@ -1854,6 +1907,7 @@ internal fun createChayaWebView(
             // Android ends the whole app when a page's renderer stops (a crash, or its memory taken back) unless
             // every WebView handles it, so the person lost everything to one bad page. Now only the page goes.
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                pageFiles.beginNavigation(null)
                 invalidateDetectorNavigation()
                 onRendererGone()
                 return true
@@ -1899,6 +1953,7 @@ internal fun createChayaWebView(
                     adBlock.judgeWindow("", view.url.orEmpty(), userGesture = false)
                     return false
                 }
+                adBlock.personTapped()
                 val page = view.url.orEmpty()
                 // Set once the window is sent somewhere or its renderer is lost: destroyed then, never twice.
                 var done = false
@@ -1954,8 +2009,8 @@ internal fun createChayaWebView(
     }
 }
 
-/** How long after a touch a page's download still counts as asked for; a page that prepares it longer has it offered. */
-private const val ASKED_FOR_MILLIS = 15_000L
+/** How long after a tap a page's download still counts as asked for; a page that prepares it longer has it offered. */
+private const val ASKED_FOR_MILLIS = 5_000L
 
 /** [download], which the page in the tab [tabId] asked for. */
 private data class AskedOfTab(val tabId: Long, val download: PageDownload)
