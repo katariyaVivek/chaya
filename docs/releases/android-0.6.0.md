@@ -13,12 +13,15 @@ Chaya 0.6.0 for Android: find files by name, torrents, far stronger ad blocking,
 - **A site's own Download button works,** and Back in the browser goes back the way you came.
 - **A calmer look.** Home is a deck of what you saved, every screen shares one layout, and the browser's bars slide away
   as you scroll.
+- **Keep listening.** A saved video's sound goes on with the screen off or in another app, with controls on the lock
+  screen, and a playing video can shrink to a small floating window.
 - **The player:** full screen fits tall videos, double-tap to skip, hold for 2x, and videos your phone's first decoder
   refuses now play.
 - **Subtitles:** ask for them, or a translation, as you paste a link. Make them with Gemini or a service you name, show
   a translation on its own, and draw them on clips word by word, as on Windows.
 - **Search that forgives:** words in any order, and the nearest spelling when nothing matches.
-- **Safer:** Chaya says when a saved file is really an app before opening it, never keeps sign-in details in its
+- **Safer:** Chaya says when a saved file is really an app before opening it, asks before a page saves a file you did
+  not tap for, never keeps sign-in details in its
   downloads list, and leaves its data out of Android's backups.
 - **Easier to use** with TalkBack, large text and reduced motion.
 - **A smaller download:** about 82 MB, down from 101.
