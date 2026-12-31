@@ -39,6 +39,7 @@ from chaya_engine import extract as engine
     ('Your IP address is blocked from accessing this post', 'rate_limited'),
     ('Join this channel to get access to members-only content like this video', 'needs_login'),
     ('No video could be found in this tweet', 'unavailable'),
+    ('This link has nothing to download.', 'unavailable'),
     ('Unsupported URL: https://example.com/geography/regional/private', 'unsupported'),
     ('Video unavailable at https://example.com/geography/regional/private', 'unavailable'),
     ('Please log in to view https://example.com/private/post', 'needs_login'),
@@ -2015,6 +2016,227 @@ def test_x_photo_only_falls_back_to_yt_dlp_when_yt_dlp_internals_change_shape(tm
     assert 'media' in answer, answer
     assert 'items' not in answer['media']
     assert [f['format_id'] for f in answer['media']['formats']] == ['http-832']
+
+# endregion
+
+
+# region empty playlist fallback errors and unavailable classification
+
+
+@pytest.mark.parametrize('url', [
+    'https://www.instagram.com/stories/alice/3570766765028588805/',
+    'https://www.instagram.com/stories/highlights/17890000000000001/',
+])
+@pytest.mark.parametrize('entries', [[], [None]])
+@pytest.mark.parametrize('gdl_error, with_cookies, expected_kind', [
+    (gdl_exception.AuthRequired('cookies', 'login required'), False, 'needs_login'),
+    (gdl_exception.AuthenticationError('Invalid credentials'), False, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), False, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), True, 'private'),
+    (RuntimeError("Sign in to confirm you're not a bot"), False, 'bot_check'),
+    (RuntimeError('HTTP Error 429: Too Many Requests'), False, 'rate_limited'),
+    (RuntimeError('Connection timed out'), False, 'network'),
+    (gdl_exception.HttpError('503 Service Unavailable'), False, 'network'),
+])
+def test_empty_playlist_on_post_site_surfaces_actionable_gallery_dl_errors(
+    tmp_path, monkeypatch, url, entries, gdl_error, with_cookies, expected_kind,
+):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    cookie_file = None
+    if with_cookies:
+        cookie_path = tmp_path / 'cookies.txt'
+        cookie_path.write_text('# Netscape HTTP Cookie File\n')
+        cookie_file = str(cookie_path)
+
+    monkeypatch.setattr(
+        YoutubeDL,
+        'extract_info',
+        lambda self, target_url, download=True, **kwargs: {'_type': 'playlist', 'entries': list(entries)},
+    )
+
+    def fail_items(*args, **kwargs):
+        raise gdl_error
+
+    monkeypatch.setattr(engine.posts, 'items_of', fail_items)
+
+    answer = json.loads(engine.extract(url, str(tmp_path), cookie_file=cookie_file))
+
+    assert answer['error']['kind'] == expected_kind
+    assert 'media' not in answer
+
+
+@pytest.mark.parametrize('entries', [[], [None], None])
+@pytest.mark.parametrize('items_behavior', [
+    lambda *a, **k: None,
+    lambda *a, **k: ({}, []),
+    lambda *a, **k: (_ for _ in ()).throw(RuntimeError('something completely opaque')),
+])
+def test_empty_playlist_on_post_site_returns_unavailable_when_fallback_empty_or_opaque(
+    tmp_path, monkeypatch, entries, items_behavior,
+):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(
+        YoutubeDL,
+        'extract_info',
+        lambda self, url, download=True, **kwargs: {'_type': 'playlist', 'entries': entries},
+    )
+    monkeypatch.setattr(engine.posts, 'items_of', items_behavior)
+
+    answer = json.loads(engine.extract('https://www.instagram.com/stories/alice/3570766765028588805/', str(tmp_path)))
+
+    assert answer['error']['kind'] == 'unavailable'
+    assert 'media' not in answer
+
+
+@pytest.mark.parametrize('entries', [[], [None]])
+def test_empty_playlist_on_non_post_site_returns_unavailable_without_gallery_dl(tmp_path, monkeypatch, entries):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(
+        YoutubeDL,
+        'extract_info',
+        lambda self, url, download=True, **kwargs: {'_type': 'playlist', 'entries': list(entries)},
+    )
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl must not run on non-post site'))
+
+    answer = json.loads(engine.extract('https://www.youtube.com/playlist?list=PL1234567890', str(tmp_path)))
+
+    assert answer['error']['kind'] == 'unavailable'
+    assert 'media' not in answer
+
+
+def test_empty_playlist_page_mode_pins_public_screens_items_and_preserves_actionable_errors(tmp_path, monkeypatch):
+    import ipaddress
+    from yt_dlp import YoutubeDL
+    from chaya_engine import search
+
+    _block_network(monkeypatch)
+    seen_public = []
+
+    def fake_addresses(host):
+        if host == 'scontent.cdninstagram.com':
+            return [ipaddress.ip_address('93.184.216.34')]
+        return [ipaddress.ip_address(host.strip('[]'))]
+
+    monkeypatch.setattr(search, '_addresses', fake_addresses)
+    monkeypatch.setattr(
+        YoutubeDL,
+        'extract_info',
+        lambda self, url, download=True, **kwargs: {'_type': 'playlist', 'entries': [None]},
+    )
+
+    def return_mixed_items(url, cache_dir, cookie_file=None, public=False):
+        seen_public.append(public)
+        return (
+            {'category': 'instagram', 'media_id': '1', 'username': 'alice', 'description': 'Highlight'},
+            [
+                {'url': 'http://127.0.0.1/private.jpg', 'kind': 'image', 'ext': 'jpg', 'width': 800, 'height': 600, 'http_headers': {}},
+                {'url': 'https://scontent.cdninstagram.com/highlight.jpg', 'kind': 'image', 'ext': 'jpg', 'width': 1080, 'height': 1920, 'http_headers': {}},
+            ],
+        )
+
+    monkeypatch.setattr(engine.posts, 'items_of', return_mixed_items)
+    media_answer = json.loads(
+        engine.extract('https://www.instagram.com/stories/highlights/17890000000000001/', str(tmp_path), page=True),
+    )
+    assert seen_public == [True]
+    assert 'media' in media_answer, media_answer
+    assert [item['url'] for item in media_answer['media']['items']] == ['https://scontent.cdninstagram.com/highlight.jpg']
+
+    def raise_auth_required(url, cache_dir, cookie_file=None, public=False):
+        seen_public.append(public)
+        raise gdl_exception.AuthRequired('cookies', 'login required')
+
+    monkeypatch.setattr(engine.posts, 'items_of', raise_auth_required)
+    error_answer = json.loads(
+        engine.extract('https://www.instagram.com/stories/alice/3570766765028588805/', str(tmp_path), page=True),
+    )
+    assert seen_public == [True, True]
+    assert error_answer['error']['kind'] == 'needs_login'
+    assert 'media' not in error_answer
+
+    monkeypatch.setattr(engine.posts, 'items_of', lambda url, cache_dir, cookie_file=None, public=False: None)
+    empty_answer = json.loads(
+        engine.extract('https://www.instagram.com/stories/alice/3570766765028588805/', str(tmp_path), page=True),
+    )
+    assert empty_answer['error']['kind'] == 'unavailable'
+    assert 'media' not in empty_answer
+
+
+def test_empty_playlist_fallback_and_unavailable_work_through_cli(tmp_path, monkeypatch, capsys):
+    from yt_dlp import YoutubeDL
+    from chaya_engine import cli
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(
+        YoutubeDL,
+        'extract_info',
+        lambda self, url, download=True, **kwargs: {'_type': 'playlist', 'entries': [None]},
+    )
+
+    def raise_auth_required(*args, **kwargs):
+        raise gdl_exception.AuthRequired('cookies', 'login required')
+
+    monkeypatch.setattr(engine.posts, 'items_of', raise_auth_required)
+    code = cli.main([
+        'extract', 'https://www.instagram.com/stories/highlights/17890000000000001/', '--cache', str(tmp_path),
+    ])
+    assert code == 0
+    answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert answer['error']['kind'] == 'needs_login'
+    assert 'media' not in answer
+
+    def raise_forbidden(*args, **kwargs):
+        raise gdl_exception.AuthorizationError('Forbidden')
+
+    monkeypatch.setattr(engine.posts, 'items_of', raise_forbidden)
+    code = cli.main([
+        'extract', 'https://www.instagram.com/stories/alice/3570766765028588805/', '--cache', str(tmp_path), '--page',
+    ])
+    assert code == 0
+    answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert answer['error']['kind'] == 'needs_login'
+    assert 'media' not in answer
+
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl must not run on non-post site'))
+    code = cli.main(['extract', 'https://www.youtube.com/playlist?list=PL1234567890', '--cache', str(tmp_path)])
+    assert code == 0
+    answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert answer['error']['kind'] == 'unavailable'
+    assert 'media' not in answer
+
+
+def test_non_empty_playlist_on_post_site_keeps_yt_dlp_video_when_gallery_dl_fails(tmp_path, monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(
+        YoutubeDL,
+        'extract_info',
+        lambda self, url, download=True, **kwargs: {
+            '_type': 'playlist',
+            'entries': [
+                None,
+                {'id': 'v1', 'title': 'Story video', 'formats': [{'format_id': 'a', 'url': 'https://cdn.example/1.mp4'}]},
+            ],
+        },
+    )
+
+    def raise_auth_required(*args, **kwargs):
+        raise gdl_exception.AuthRequired('cookies', 'login required')
+
+    monkeypatch.setattr(engine.posts, 'items_of', raise_auth_required)
+
+    answer = json.loads(engine.extract('https://www.instagram.com/stories/alice/3570766765028588805/', str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert answer['media']['title'] == 'Story video'
+    assert answer['media']['formats'][0]['url'] == 'https://cdn.example/1.mp4'
 
 # endregion
 
