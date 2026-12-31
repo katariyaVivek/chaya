@@ -159,10 +159,17 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
                     return json.dumps(fallback_error)
             return json.dumps(_error_of('unavailable', 'This link has nothing to download.'))
         # A carousel arrives as a playlist of its videos only; when it holds pictures too, the whole post is wanted.
-        if info.get('_type') == 'playlist' and _is_post_site(url):
-            post, _ = _post_or_none(url, cache_dir, cookie_file, public=page)
-            if post:
-                return _media_json(post, page)
+        if info.get('_type') == 'playlist':
+            entries = [entry for entry in info.get('entries') or [] if entry]
+            fallback_error = None
+            if _is_post_site(url):
+                post, fallback_error = _post_or_none(url, cache_dir, cookie_file, public=page)
+                if post:
+                    return _media_json(post, page)
+            if not entries:
+                if fallback_error and fallback_error['error']['kind'] in _ACTIONABLE_FALLBACK_KINDS:
+                    return json.dumps(fallback_error)
+                return json.dumps(_error_of('unavailable', 'This link has nothing to download.'))
         # yt-dlp pulls a quoted tweet's single video into the result even when the outer tweet holds only photos.
         if info.get('extractor_key') == 'Twitter' and _is_x_photo_only(twitter, url, info.get('webpage_url')):
             post, fallback_error = _post_or_none(url, cache_dir, cookie_file, public=page)
@@ -532,7 +539,7 @@ def _kind_of(error):
         return 'network'
     if any(word in text for word in (
             'not available', 'unavailable', 'removed', 'not found', 'could not be found', 'does not exist', '404',
-            'no video')):
+            'no video', 'nothing to download')):
         return 'unavailable'
     if any(word in text for word in (
             'timed out', 'timeout', 'unable to download', 'name or service', 'connection')):
