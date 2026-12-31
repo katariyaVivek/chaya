@@ -756,13 +756,29 @@ fn retry_download(id: u64, downloads: State<'_, Downloads>) {
     downloads.manager.retry(id);
 }
 
-async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fresh> {
-    let lookups = app.state::<Lookups>();
+/// Tauri-free core of [`refresh_download`]: re-looks up a link or browser stream for a fresh download address.
+///
+/// For [`LookupFrom::Link`], `sign_in: true` reflects explicit user consent and aborts if the person's sign-in is
+/// missing. For [`LookupFrom::Stream`], `sign_in: true` only records that the browser had host cookies at capture
+/// time, so missing cookies fall back to an unsigned stream lookup instead of aborting refresh.
+async fn refresh_download_with<FLinkSignIn, LinkSignInFut, FStreamSignIn, StreamSignInFut>(
+    lookups: &Lookups,
+    task: Task,
+    joins: bool,
+    sign_in_for_lookup: FLinkSignIn,
+    sign_in_for_stream: FStreamSignIn,
+) -> Option<Fresh>
+where
+    FLinkSignIn: FnOnce(links::Platform) -> LinkSignInFut,
+    LinkSignInFut: std::future::Future<Output = Option<CookieFile>>,
+    FStreamSignIn: FnOnce(String) -> StreamSignInFut,
+    StreamSignInFut: std::future::Future<Output = Option<CookieFile>>,
+{
     let media = match task.lookup_from()? {
         LookupFrom::Link { sign_in } => {
             let link = links::match_any_media(&task.page_url)?;
             if sign_in {
-                let file = sign_in_for_lookup(&app, link.platform).await?;
+                let file = sign_in_for_lookup(link.platform).await?;
                 lookups.signed_in_answer(link.url, file, Answer::Refresh).await
             } else {
                 // The new answer belongs to this download. The card still has the answer it showed.
@@ -775,12 +791,26 @@ async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fre
             }
         }
         LookupFrom::Stream { url, referer, sign_in } => {
-            let cookies = if sign_in { Some(sign_in_for_stream(&app, &url).await?) } else { None };
+            let cookies = if sign_in { sign_in_for_stream(url.clone()).await } else { None };
             lookups.stream_answer(url, referer, cookies, Answer::Refresh).await
         }
     }
     .ok()?;
     fresh(&media, &task, |_| joins, joins)
+}
+
+async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fresh> {
+    let lookups = app.state::<Lookups>();
+    let link_app = &app;
+    let stream_app = &app;
+    refresh_download_with(
+        &lookups,
+        task,
+        joins,
+        |platform| sign_in_for_lookup(link_app, platform),
+        |url| async move { sign_in_for_stream(stream_app, &url).await },
+    )
+    .await
 }
 
 /// Reads only the cookies the browser sends to this stream, even when its original tab has closed.
@@ -2585,6 +2615,230 @@ else:
                 downloads.manager.get(signed_tasks[0].id).unwrap().lookup_from,
                 Some(LookupFrom::Link { sign_in: true })
             );
+        });
+    }
+
+    #[test]
+    fn refresh_download_with_falls_back_to_unsigned_stream_refresh_when_cookies_are_missing() {
+        let Some((lookups, dir)) = fake_lookups(
+            "refresh_download_with_falls_back_to_unsigned_stream_refresh_when_cookies_are_missing",
+            r#"
+import json, os, sys
+
+args = sys.argv[1:]
+url = args[1]
+has_cookies = "--cookies" in args
+referer = args[args.index("--referer") + 1] if "--referer" in args else None
+log_path = os.path.join(os.path.dirname(__file__), "runs.jsonl")
+with open(log_path, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"url": url, "cookies": has_cookies, "referer": referer}) + "\n")
+
+mode = "signed-in" if has_cookies else "unsigned"
+print(json.dumps({"media": {
+    "title": f"{mode}:{url}",
+    "formats": [{
+        "id": "v720",
+        "url": f"https://cdn.example/fresh-{mode}.mp4",
+        "ext": "mp4",
+        "height": 720,
+        "hasVideo": True,
+        "hasAudio": True
+    }]
+}}))
+"#,
+            Duration::from_secs(10),
+        ) else {
+            return;
+        };
+
+        let runs_log = dir.0.join("runs.jsonl");
+        let read_runs = || -> Vec<serde_json::Value> {
+            std::fs::read_to_string(&runs_log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+
+        let sign_in_dir = dir.0.join("sign-in");
+        let make_stream_cookies = || {
+            CookieFile::write(
+                &sign_in_dir,
+                &[SessionCookie { name: "session".into(), value: "secret".into(), ..SessionCookie::default() }],
+                "stream.example",
+            )
+            .unwrap()
+            .unwrap()
+        };
+
+        let stream_url = "https://stream.example/video/master.m3u8".to_string();
+        let referer = "https://page.example/watch".to_string();
+        let make_stream_task = |id: u64, sign_in: bool| {
+            let mut task = seeded_task(
+                id,
+                Kind::Video,
+                chaya_core::download::manager::State::Failed(
+                    chaya_core::download::error::DownloadError::OldAddressRefused,
+                ),
+                dir.0.join(format!("stream-{id}.mp4")),
+                false,
+            );
+            task.page_url = referer.clone();
+            task.lookup_from = Some(LookupFrom::Stream { url: stream_url.clone(), referer: referer.clone(), sign_in });
+            task
+        };
+
+        tauri::async_runtime::block_on(async {
+            // 1. LookupFrom::Stream { sign_in: true } with missing cookies falls back to unsigned lookup.
+            let fresh_unsigned = refresh_download_with(
+                &lookups,
+                make_stream_task(1, true),
+                true,
+                |_| async { panic!("stream refresh must not fetch link cookies") },
+                |_| async { None },
+            )
+            .await
+            .expect("stream refresh must fall back to unsigned lookup when browser cookies are missing");
+            assert_eq!(fresh_unsigned.source.url, "https://cdn.example/fresh-unsigned.mp4");
+            let runs = read_runs();
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0]["url"], stream_url);
+            assert_eq!(runs[0]["cookies"], false);
+            assert_eq!(runs[0]["referer"], referer);
+
+            // 2. LookupFrom::Stream { sign_in: true } with available cookies uses them and deletes the CookieFile.
+            let cookie_file = make_stream_cookies();
+            let cookie_path = cookie_file.path().to_path_buf();
+            assert!(cookie_path.exists());
+            let fresh_signed = refresh_download_with(
+                &lookups,
+                make_stream_task(2, true),
+                true,
+                |_| async { panic!("stream refresh must not fetch link cookies") },
+                |_| async move { Some(cookie_file) },
+            )
+            .await
+            .expect("stream refresh with cookies must succeed");
+            assert_eq!(fresh_signed.source.url, "https://cdn.example/fresh-signed-in.mp4");
+            assert!(!cookie_path.exists(), "temporary stream cookie file must be deleted after refresh");
+            let runs = read_runs();
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[1]["cookies"], true);
+
+            // 3. LookupFrom::Stream { sign_in: false } skips cookie lookup and runs unsigned.
+            let fresh_no_sign_in = refresh_download_with(
+                &lookups,
+                make_stream_task(3, false),
+                true,
+                |_| async { panic!("stream refresh must not fetch link cookies") },
+                |_| async { panic!("unsigned stream refresh must not fetch stream cookies") },
+            )
+            .await
+            .expect("unsigned stream refresh must succeed");
+            assert_eq!(fresh_no_sign_in.source.url, "https://cdn.example/fresh-unsigned.mp4");
+            let runs = read_runs();
+            assert_eq!(runs.len(), 3);
+            assert_eq!(runs[2]["cookies"], false);
+
+            // 4. LookupFrom::Link { sign_in: true } with missing cookies still stops without running the engine.
+            let mut link_task = seeded_task(
+                4,
+                Kind::Video,
+                chaya_core::download::manager::State::Failed(
+                    chaya_core::download::error::DownloadError::OldAddressRefused,
+                ),
+                dir.0.join("link-4.mp4"),
+                false,
+            );
+            link_task.page_url = "https://youtu.be/member-only1".into();
+            link_task.lookup_from = Some(LookupFrom::Link { sign_in: true });
+            let link_result = refresh_download_with(
+                &lookups,
+                link_task,
+                true,
+                |_| async { None },
+                |_| async { panic!("link refresh must not fetch stream cookies") },
+            )
+            .await;
+            assert!(link_result.is_none(), "signed-in link refresh must still abort when sign-in is missing");
+            assert_eq!(read_runs().len(), 3, "signed-in link refresh must not run the engine without cookies");
+        });
+    }
+
+    #[test]
+    fn refresh_download_with_returns_none_after_unsigned_stream_fallback_fails_needs_login() {
+        let Some((lookups, dir)) = fake_lookups(
+            "refresh_download_with_returns_none_after_unsigned_stream_fallback_fails_needs_login",
+            r#"
+import json, os, sys
+
+args = sys.argv[1:]
+url = args[1]
+has_cookies = "--cookies" in args
+log_path = os.path.join(os.path.dirname(__file__), "runs.jsonl")
+with open(log_path, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"url": url, "cookies": has_cookies}) + "\n")
+
+if not has_cookies:
+    print(json.dumps({"error": {"kind": "needs_login", "detail": "login required"}}))
+else:
+    print(json.dumps({"media": {
+        "title": "private",
+        "formats": [{
+            "id": "v720",
+            "url": "https://cdn.example/private.mp4",
+            "ext": "mp4",
+            "height": 720,
+            "hasVideo": True,
+            "hasAudio": True
+        }]
+    }}))
+"#,
+            Duration::from_secs(10),
+        ) else {
+            return;
+        };
+
+        let runs_log = dir.0.join("runs.jsonl");
+        let read_runs = || -> Vec<serde_json::Value> {
+            std::fs::read_to_string(&runs_log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        };
+
+        let stream_url = "https://stream.example/private/master.m3u8".to_string();
+        let mut task = seeded_task(
+            1,
+            Kind::Video,
+            chaya_core::download::manager::State::Failed(chaya_core::download::error::DownloadError::OldAddressRefused),
+            dir.0.join("private-stream.mp4"),
+            false,
+        );
+        task.page_url = "https://page.example/private".into();
+        task.lookup_from = Some(LookupFrom::Stream {
+            url: stream_url.clone(),
+            referer: "https://page.example/private".into(),
+            sign_in: true,
+        });
+
+        tauri::async_runtime::block_on(async {
+            let result = refresh_download_with(
+                &lookups,
+                task,
+                true,
+                |_| async { panic!("stream refresh must not fetch link cookies") },
+                |_| async { None },
+            )
+            .await;
+            assert!(result.is_none(), "login-gated stream refresh must return None when unsigned fallback fails");
+            let runs = read_runs();
+            assert_eq!(runs.len(), 1, "must attempt unsigned stream lookup once when cookies are missing");
+            assert_eq!(runs[0]["url"], stream_url);
+            assert_eq!(runs[0]["cookies"], false);
         });
     }
 }
