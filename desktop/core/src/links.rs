@@ -77,6 +77,27 @@ pub struct AccountLink {
     pub url: String,
 }
 
+/// What kind of YouTube collection a `PlaylistLink` points to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistKind {
+    Playlist,
+    Channel,
+    WatchPlaylist,
+}
+
+/// A YouTube playlist, channel, or watch link that also names a playlist (`list=`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PlaylistLink {
+    pub platform: Platform,
+    pub kind: PlaylistKind,
+    pub id: String,
+    pub url: String,
+    /// The single video's id when `kind` is `PlaylistKind::WatchPlaylist`; `None` otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_id: Option<String>,
+}
+
 /// What a pasted piece of text is, for the address bar.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -119,6 +140,8 @@ pub fn recognise(input: &str) -> Link {
 }
 
 const YOUTUBE_HOSTS: &[&str] = &["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"];
+const YOUTUBE_CHANNEL_PREFIXES: &[&str] = &["channel", "c", "user"];
+const YOUTUBE_CHANNEL_TABS: &[&str] = &["videos", "shorts", "streams", "featured"];
 const TIKTOK_HOSTS: &[&str] = &["tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"];
 const INSTAGRAM_HOSTS: &[&str] = &["instagram.com", "www.instagram.com", "m.instagram.com"];
 const X_HOSTS: &[&str] =
@@ -241,6 +264,77 @@ pub fn match_any_media(input: &str) -> Option<MediaLink> {
         url: url.to_string(),
         host: Some(normalize_host(&host)),
     })
+}
+
+/// Recognises a YouTube playlist (`/playlist?list=...`), channel (`/@handle`, `/channel/...`, `/c/...`, `/user/...`),
+/// or watch link that also carries `list=`. Kept separate from `match_media` and `match_any_media` so single-video
+/// matching stays unchanged.
+pub fn match_playlist(input: &str) -> Option<PlaylistLink> {
+    let url = input.trim();
+    let parsed = parse_http(url)?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let parts = segments(&parsed);
+
+    if host == "youtu.be" {
+        let video_id = *parts.first()?;
+        let list_id = query_param(&parsed, "list")?;
+        return Some(PlaylistLink {
+            platform: Platform::YouTube,
+            kind: PlaylistKind::WatchPlaylist,
+            id: list_id.to_string(),
+            url: url.to_string(),
+            video_id: Some(video_id.to_string()),
+        });
+    }
+    if !YOUTUBE_HOSTS.contains(&host.as_str()) && !host.ends_with(".youtube.com") {
+        return None;
+    }
+
+    let list_id = query_param(&parsed, "list");
+    if parts.len() == 1 && parts[0] == "playlist" {
+        return list_id.map(|id| PlaylistLink {
+            platform: Platform::YouTube,
+            kind: PlaylistKind::Playlist,
+            id: id.to_string(),
+            url: url.to_string(),
+            video_id: None,
+        });
+    }
+    if let (Some(video_id), Some(list_id)) = (query_param(&parsed, "v"), list_id) {
+        return Some(PlaylistLink {
+            platform: Platform::YouTube,
+            kind: PlaylistKind::WatchPlaylist,
+            id: list_id.to_string(),
+            url: url.to_string(),
+            video_id: Some(video_id.to_string()),
+        });
+    }
+    let first = *parts.first()?;
+    if first.starts_with('@') && first.len() > 1 {
+        if parts.len() == 1 || (parts.len() == 2 && YOUTUBE_CHANNEL_TABS.contains(&parts[1])) {
+            return Some(PlaylistLink {
+                platform: Platform::YouTube,
+                kind: PlaylistKind::Channel,
+                id: first.to_string(),
+                url: url.to_string(),
+                video_id: None,
+            });
+        }
+        return None;
+    }
+    if parts.len() >= 2
+        && YOUTUBE_CHANNEL_PREFIXES.contains(&first)
+        && (parts.len() == 2 || (parts.len() == 3 && YOUTUBE_CHANNEL_TABS.contains(&parts[2])))
+    {
+        return Some(PlaylistLink {
+            platform: Platform::YouTube,
+            kind: PlaylistKind::Channel,
+            id: format!("{first}/{}", parts[1]),
+            url: url.to_string(),
+            video_id: None,
+        });
+    }
+    None
 }
 
 /// pinterest.com, its country sites (pinterest.co.uk, de.pinterest.com, pinterest.com.au...), and pin.it short
@@ -400,6 +494,18 @@ mod tests {
         not_accounts: Vec<String>,
         recognise_web: Vec<WebCase>,
         recognise_text: Vec<TextCase>,
+        playlists: Vec<PlaylistCase>,
+        not_playlists: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct PlaylistCase {
+        url: String,
+        platform: String,
+        kind: String,
+        id: String,
+        video_id: Option<String>,
+        expected_url: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -647,6 +753,56 @@ mod tests {
                 "recognise({})",
                 case.input
             );
+        }
+
+        for case in &fixture.playlists {
+            let expected_platform = parse_platform(&case.platform);
+            let expected_kind = match case.kind.as_str() {
+                "playlist" => PlaylistKind::Playlist,
+                "channel" => PlaylistKind::Channel,
+                "watch_playlist" => PlaylistKind::WatchPlaylist,
+                other => panic!("unknown playlist kind in links-parity.json: {other}"),
+            };
+            let expected_url = case.expected_url.as_deref().unwrap_or(&case.url);
+            let link = match_playlist(&case.url).unwrap_or_else(|| panic!("{} did not match playlist", case.url));
+            assert_eq!(link.platform, expected_platform, "platform of {}", case.url);
+            assert_eq!(link.kind, expected_kind, "kind of {}", case.url);
+            assert_eq!(link.id, case.id, "id of {}", case.url);
+            assert_eq!(link.video_id, case.video_id, "video_id of {}", case.url);
+            assert_eq!(link.url, expected_url, "url of {}", case.url);
+
+            match expected_kind {
+                PlaylistKind::Playlist | PlaylistKind::Channel => {
+                    assert_eq!(match_media(&case.url), None, "match_media({}) must stay None", case.url);
+                    assert_eq!(match_any_media(&case.url), None, "match_any_media({}) must stay None", case.url);
+                    assert_eq!(
+                        recognise(&case.url),
+                        Link::Web { url: expected_url.to_string() },
+                        "recognise({}) must stay Web",
+                        case.url
+                    );
+                }
+                PlaylistKind::WatchPlaylist => {
+                    let single =
+                        match_media(&case.url).unwrap_or_else(|| panic!("match_media({}) must stay Some", case.url));
+                    assert_eq!(Some(single.id.as_str()), case.video_id.as_deref(), "single video id of {}", case.url);
+                    assert_eq!(match_any_media(&case.url), Some(single.clone()), "match_any_media({})", case.url);
+                    assert_eq!(
+                        recognise(&case.url),
+                        Link::Media {
+                            site: single.platform.display_name(),
+                            looking_for: single.looking_for(),
+                            link: single
+                        },
+                        "recognise({}) must stay Media",
+                        case.url
+                    );
+                }
+            }
+        }
+
+        for url in &fixture.not_playlists {
+            assert_eq!(match_playlist(url), None, "match_playlist({url})");
         }
     }
 }

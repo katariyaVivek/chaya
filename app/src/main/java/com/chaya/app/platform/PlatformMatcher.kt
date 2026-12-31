@@ -57,12 +57,31 @@ data class PlatformMatch(
         }
 }
 
+/** What kind of YouTube collection a [PlaylistMatch] points to. */
+enum class PlaylistKind {
+    PLAYLIST,
+    CHANNEL,
+    WATCH_PLAYLIST,
+}
+
+/** A YouTube playlist, channel, or watch link that also names a playlist (`list=`). */
+data class PlaylistMatch(
+    val platform: Platform,
+    val kind: PlaylistKind,
+    val id: String,
+    val url: String,
+    /** The single video's id when [kind] is [PlaylistKind.WATCH_PLAYLIST]; null otherwise. */
+    val videoId: String? = null,
+)
+
 /**
  * Recognizes links to a single video on a supported site. Ported from sancika's matcher, so the two
  * apps agree on which links count. Profile pages, search pages and other sites return null.
  */
 object PlatformMatcher {
     private val youtubeHosts = setOf("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
+    private val youtubeChannelPrefixes = setOf("channel", "c", "user")
+    private val youtubeChannelTabs = setOf("videos", "shorts", "streams", "featured")
     private val tiktokHosts = setOf("tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com")
     private val instagramHosts = setOf("instagram.com", "www.instagram.com", "m.instagram.com")
     private val twitterHosts = setOf("twitter.com", "www.twitter.com", "mobile.twitter.com", "x.com", "www.x.com", "mobile.x.com", "t.co")
@@ -96,6 +115,47 @@ object PlatformMatcher {
         val host = parsed.host
         if (host.isEmpty() || isKnownSiteHost(host)) return null
         return PlatformMatch(Platform.OTHER, id = parsed.trimmed, url = parsed.trimmed, host = normalizeHost(host))
+    }
+
+    /**
+     * Recognizes a YouTube playlist (`/playlist?list=...`), channel (`/@handle`, `/channel/...`, `/c/...`, `/user/...`),
+     * or watch link that also carries `list=`. Kept separate from [match] and [matchAny] so single-video matching
+     * stays unchanged.
+     */
+    fun matchPlaylist(input: String): PlaylistMatch? {
+        val parsed = parseHttpUrl(input) ?: return null
+        val host = parsed.host
+        val url = parsed.trimmed
+        val parts = parsed.segments
+
+        if (host == "youtu.be") {
+            val videoId = parts.firstOrNull() ?: return null
+            val listId = queryParam(parsed.httpUrl, "list") ?: return null
+            return PlaylistMatch(Platform.YOUTUBE, PlaylistKind.WATCH_PLAYLIST, listId, url, videoId = videoId)
+        }
+        if (host !in youtubeHosts && !host.endsWith(".youtube.com")) return null
+
+        val listId = queryParam(parsed.httpUrl, "list")
+        if (parts.size == 1 && parts[0] == "playlist") {
+            return listId?.let { PlaylistMatch(Platform.YOUTUBE, PlaylistKind.PLAYLIST, it, url) }
+        }
+        val videoId = queryParam(parsed.httpUrl, "v")
+        if (videoId != null && listId != null) {
+            return PlaylistMatch(Platform.YOUTUBE, PlaylistKind.WATCH_PLAYLIST, listId, url, videoId = videoId)
+        }
+        val first = parts.firstOrNull() ?: return null
+        if (first.startsWith("@") && first.length > 1) {
+            if (parts.size == 1 || (parts.size == 2 && parts[1] in youtubeChannelTabs)) {
+                return PlaylistMatch(Platform.YOUTUBE, PlaylistKind.CHANNEL, first, url)
+            }
+            return null
+        }
+        if (parts.size >= 2 && first in youtubeChannelPrefixes) {
+            if (parts.size == 2 || (parts.size == 3 && parts[2] in youtubeChannelTabs)) {
+                return PlaylistMatch(Platform.YOUTUBE, PlaylistKind.CHANNEL, "$first/${parts[1]}", url)
+            }
+        }
+        return null
     }
 
     /** Normalizes a hostname for display: lowercase, without a leading `www.`. */
