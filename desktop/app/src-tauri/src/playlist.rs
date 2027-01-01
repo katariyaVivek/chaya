@@ -230,16 +230,20 @@ pub(crate) fn stop_playlist(listing: State<'_, PlaylistListing>) {
 }
 
 /// Queues the chosen playlist videos as deferred downloads (no per-video lookup yet; each video resolves lazily
-/// signed out when its turn in the download queue arrives).
+/// signed out when its turn in the download queue arrives). Off the window's thread: a big channel's videos each have
+/// their subtitle plan written.
 #[tauri::command]
-pub(crate) fn save_playlist(
+pub(crate) async fn save_playlist(
     videos: Vec<PlaylistVideoInput>,
     wanted: Wanted,
     subtitle_plan: Option<pipeline::SubtitlePlanInput>,
-    downloads: State<'_, Downloads>,
-    video_store: State<'_, Videos>,
+    app: AppHandle,
 ) -> Result<Vec<TaskView>, String> {
-    save_playlist_with(videos, wanted, subtitle_plan, &downloads, &video_store)
+    tauri::async_runtime::spawn_blocking(move || {
+        save_playlist_with(videos, wanted, subtitle_plan, &app.state::<Downloads>(), &app.state::<Videos>())
+    })
+    .await
+    .unwrap_or_else(|_| Err("Chaya couldn't queue these videos. Try again.".into()))
 }
 
 pub(crate) fn save_playlist_with(
@@ -261,26 +265,22 @@ pub(crate) fn save_playlist_with(
     let pipeline =
         (wanted != Wanted::Sound).then(|| subtitle_plan.map(pipeline::SubtitlePlanInput::into_pipeline)).flatten();
 
-    let mut views = Vec::with_capacity(unique.len());
-    for video in unique {
-        let plan = pipeline.clone();
-        let task = downloads.manager.add_deferred_with_setup(
-            NewDeferred {
-                title: if video.title.trim().is_empty() { video.id.clone() } else { video.title },
-                page_url: video.url,
-                wanted,
-                folder: downloads.folder.clone(),
-                thumbnail: video.thumbnail,
-            },
-            |id| {
-                if let Some(plan) = plan {
-                    let _ = video_store.set_pipeline(id, Some(plan));
-                }
-            },
-        );
-        views.push(TaskView::from(&task));
-    }
-    Ok(views)
+    let videos = unique
+        .into_iter()
+        .map(|video| NewDeferred {
+            title: if video.title.trim().is_empty() { video.id } else { video.title },
+            page_url: video.url,
+            wanted,
+            folder: downloads.folder.clone(),
+            thumbnail: video.thumbnail,
+        })
+        .collect();
+    let added = downloads.manager.add_all_deferred(videos, |id| {
+        if let Some(plan) = &pipeline {
+            let _ = video_store.set_pipeline(id, Some(plan.clone()));
+        }
+    });
+    Ok(added.iter().map(TaskView::from).collect())
 }
 
 /// Builds the signed-out deferred-video resolver wired into [`DownloadManager`].

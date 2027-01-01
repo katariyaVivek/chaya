@@ -414,6 +414,9 @@ let waitingRow = null;
 
 function stopPlaylistListing() {
   if (!activePlaylist) return;
+  // Its card may stay on show (the panel beside a page closed, and opened again): it says it stopped, not that it
+  // is still listing.
+  activePlaylist.onStopped();
   activePlaylist = null;
   tauri?.core.invoke('stop_playlist').catch(() => {});
 }
@@ -710,15 +713,23 @@ function showPlaylist(link) {
       if (state.entries.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'playlist__empty';
-        empty.append(paragraph('No videos were found here.', 'card__note'));
+        empty.append(paragraph(stopped ? 'Stopped before any videos were found.' : 'No videos were found here.', 'card__note'));
         const retryRow = document.createElement('div');
         retryRow.className = 'card__actions';
         retryRow.append(pill('Try again', () => showPlaylist(link)));
         if (!browsing) retryRow.append(pill('Open webpage', () => openPage(link.url, true)));
         empty.append(retryRow);
         listEl.replaceChildren(empty);
+      } else if (stopped) {
+        const again = document.createElement('div');
+        again.className = 'card__actions';
+        again.append(pill('List again', () => showPlaylist(link)));
+        listEl.append(again);
       }
       syncSelectionUi();
+    },
+    onStopped() {
+      if (state.loading) this.onDone({ stopped: true });
     },
     onFailed(message) {
       if (ask !== looking) return;
@@ -742,7 +753,8 @@ function showPlaylist(link) {
   };
 
   tauri?.core.invoke('list_playlist', { run, url: link.url }).catch((error) => {
-    activePlaylist?.onFailed(String(error || "Chaya couldn't list this playlist. Try again in a moment."));
+    if (activePlaylist?.run !== run) return;
+    activePlaylist.onFailed(String(error || "Chaya couldn't list this playlist. Try again in a moment."));
   });
 }
 

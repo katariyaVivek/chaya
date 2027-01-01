@@ -324,6 +324,27 @@ pub struct NewDeferred {
     pub thumbnail: Option<String>,
 }
 
+impl From<NewDeferred> for NewDownload {
+    /// The row a deferred video has until its turn comes: no address yet, and a name from its title.
+    fn from(new: NewDeferred) -> Self {
+        let (kind, ext) = if new.wanted == Wanted::Sound { (Kind::Audio, "m4a") } else { (Kind::Video, "mp4") };
+        NewDownload {
+            file_name: names::file_name(&new.title, None, ext),
+            title: new.title,
+            page_url: new.page_url,
+            lookup_from: Some(LookupFrom::Link { sign_in: false }),
+            choice: wanted_label(new.wanted).into(),
+            kind,
+            folder: new.folder,
+            source: Source::default(),
+            sound: None,
+            thumbnail: new.thumbnail,
+            group: None,
+            subtitles: None,
+        }
+    }
+}
+
 /// Resolved tracks and metadata returned by a [`DeferredResolver`] when a queued video's turn arrives.
 #[derive(Clone, Debug)]
 pub struct ResolvedDeferred {
@@ -814,27 +835,38 @@ impl Manager {
     /// Like [`Manager::add_deferred`], running `before_start` with the assigned download ID before the task enters
     /// the queue or can be started by `pump`.
     pub fn add_deferred_with_setup(&self, new: NewDeferred, before_start: impl FnOnce(u64)) -> Task {
-        let (kind, ext) = if new.wanted == Wanted::Sound { (Kind::Audio, "m4a") } else { (Kind::Video, "mp4") };
-        let file_name = names::file_name(&new.title, None, ext);
-        self.add_task(
-            NewDownload {
-                title: new.title,
-                page_url: new.page_url,
-                lookup_from: Some(LookupFrom::Link { sign_in: false }),
-                choice: wanted_label(new.wanted).into(),
-                kind,
-                file_name,
-                folder: new.folder,
-                source: Source::default(),
-                sound: None,
-                thumbnail: new.thumbnail,
-                group: None,
-                subtitles: None,
-            },
-            None,
-            Some(new.wanted),
-            before_start,
-        )
+        let wanted = new.wanted;
+        self.add_task(new.into(), None, Some(wanted), before_start)
+    }
+
+    /// Queues many deferred videos in order, writing `downloads.json` once for all of them: a write for each, flushed
+    /// to disk, would take minutes for a channel's thousands of videos. `before_start` runs with each video's ID
+    /// before any of them enters the queue.
+    pub fn add_all_deferred(&self, new: Vec<NewDeferred>, before_start: impl Fn(u64)) -> Vec<Task> {
+        let new: Vec<(u64, NewDeferred)> = new.into_iter().map(|video| (self.next_id(), video)).collect();
+        for (id, _) in &new {
+            before_start(*id);
+        }
+        let added: Vec<Task> = {
+            let running = lock(&self.inner.running);
+            let mut tasks = lock(&self.inner.tasks);
+            let mut taken = reserved_file_names(&tasks, &running, None);
+            new.into_iter()
+                .map(|(id, video)| {
+                    let wanted = video.wanted;
+                    let task = new_task(id, video.into(), None, Some(wanted), &taken);
+                    taken.extend(task.path.file_name().and_then(|name| name.to_str()).map(str::to_lowercase));
+                    tasks.push(task.clone());
+                    task
+                })
+                .collect()
+        };
+        self.save();
+        for task in &added {
+            self.notify_changed(task.id);
+        }
+        self.pump();
+        added.into_iter().map(|task| self.get(task.id).unwrap_or(task)).collect()
     }
 
     fn next_id(&self) -> u64 {
@@ -896,29 +928,7 @@ impl Manager {
             let running = lock(&self.inner.running);
             let mut tasks = lock(&self.inner.tasks);
             let taken = reserved_file_names(&tasks, &running, None);
-            let task = Task {
-                id,
-                title: new.title,
-                page_url: new.page_url,
-                lookup_from: new.lookup_from,
-                choice: new.choice,
-                kind: new.kind,
-                path: names::unique_path(&new.folder, &new.file_name, &taken),
-                source: new.source,
-                thumbnail: new.thumbnail,
-                group: new.group,
-                state: State::Queued,
-                done: 0,
-                total: None,
-                added: now(),
-                ended: None,
-                sound: new.sound,
-                step: None,
-                account,
-                archive: None,
-                subtitles: new.subtitles,
-                deferred,
-            };
+            let task = new_task(id, new, account, deferred, &taken);
             tasks.push(task.clone());
             task
         };
@@ -2393,6 +2403,39 @@ fn now() -> u64 {
 
 /// Lowercased file names currently reserved by unfinished tasks and active/draining workers,
 /// optionally excluding `exclude_id` (the download currently finalizing).
+/// A download as it enters the queue, under a name no file and none of `taken` has.
+fn new_task(
+    id: u64,
+    new: NewDownload,
+    account: Option<Account>,
+    deferred: Option<Wanted>,
+    taken: &HashSet<String>,
+) -> Task {
+    Task {
+        id,
+        title: new.title,
+        page_url: new.page_url,
+        lookup_from: new.lookup_from,
+        choice: new.choice,
+        kind: new.kind,
+        path: names::unique_path(&new.folder, &new.file_name, taken),
+        source: new.source,
+        thumbnail: new.thumbnail,
+        group: new.group,
+        state: State::Queued,
+        done: 0,
+        total: None,
+        added: now(),
+        ended: None,
+        sound: new.sound,
+        step: None,
+        account,
+        archive: None,
+        subtitles: new.subtitles,
+        deferred,
+    }
+}
+
 fn reserved_file_names(tasks: &[Task], running: &HashMap<u64, Running>, exclude_id: Option<u64>) -> HashSet<String> {
     tasks
         .iter()
@@ -12939,6 +12982,38 @@ exec sleep 60
         assert_eq!(done.path.file_name().unwrap(), "Talk (2).mp4");
         assert_eq!(std::fs::read(&done.path).unwrap(), payload);
         assert_eq!(std::fs::read(downloads.join("Talk.mp4")).unwrap(), b"existing");
+    }
+
+    #[tokio::test]
+    async fn many_deferred_videos_are_queued_in_order_with_one_write_and_their_own_names() {
+        let s = setup(AT_ONCE);
+        s.manager.set_deferred_resolver(Arc::new(|_task, _wanted, _cancel| Box::pin(std::future::pending())));
+        let videos: Vec<NewDeferred> = (0..200)
+            .map(|n| {
+                let url = format!("https://www.youtube.com/watch?v=v{n}");
+                new_deferred(&s, "Same title", &url, Wanted::UpTo1080)
+            })
+            .collect();
+        let before = s.manager.inner.save_count.load(Ordering::Relaxed);
+        let prepared = Mutex::new(Vec::new());
+
+        let added = s.manager.add_all_deferred(videos, |id| {
+            assert!(s.manager.get(id).is_none(), "prepared before it is queued");
+            lock(&prepared).push(id);
+        });
+
+        // One write for the list, one for each download started, and what the started ones write meanwhile.
+        let writes = s.manager.inner.save_count.load(Ordering::Relaxed) - before;
+        assert!(writes <= 1 + 3 * AT_ONCE, "{writes} writes for {} videos", added.len());
+        assert_eq!(added.iter().map(|t| t.id).collect::<Vec<_>>(), *lock(&prepared));
+        assert!(added.iter().enumerate().all(|(n, t)| t.page_url.ends_with(&format!("=v{n}"))));
+        let names: HashSet<_> = added.iter().map(|t| t.path.clone()).collect();
+        assert_eq!(names.len(), added.len(), "every video has a name of its own");
+        let stored: Vec<Task> = serde_json::from_slice(&std::fs::read(&s.manager.inner.store).unwrap()).unwrap();
+        assert_eq!(stored.iter().filter(|t| t.deferred == Some(Wanted::UpTo1080)).count(), 200);
+        for task in &added {
+            s.manager.cancel(task.id);
+        }
     }
 
     #[tokio::test]

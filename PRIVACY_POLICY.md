@@ -109,10 +109,10 @@ Chaya talks only to the sites involved in what you do:
   pictures, a Pinterest pin, or an Instagram post yt-dlp could not read, that site again, which gallery-dl (also running
   on your phone) contacts to list the post's pictures, both when you paste or share a link and when the page you
   are viewing is a single video on one of those sites;
-- for a YouTube playlist or channel on Android (Chaya for Windows does not do this yet), YouTube, which
-  yt-dlp (running on your phone) contacts **without cookies** to list the playlist's or channel's videos
-  when you open the playlist picker, and then contacts **without cookies** for each video you chose when
-  its turn to download comes; closing the picker stops the listing;
+- for a YouTube playlist or channel, YouTube, which yt-dlp (running on your device) contacts **without
+  cookies** to list the playlist's or channel's videos when you open the playlist picker, and then
+  contacts **without cookies** for each video you chose when its turn to download comes; closing the
+  picker stops the listing;
 - when you save a video from such a link and the site has subtitles in the language spoken, that site's server
   again, for those subtitles, at the address yt-dlp found for them and with the video's own headers (your
   sign-in cookie only when the subtitles are on the same site as the video);

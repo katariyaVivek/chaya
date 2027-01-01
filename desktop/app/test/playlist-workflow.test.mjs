@@ -290,4 +290,25 @@ test('side sheet opens playlist picker while browsing and stops listing when clo
   const stopCalled = app.waitForInvoke('stop_playlist');
   app.doc.getElementById('found-panel-close').click();
   await stopCalled;
+
+  // Opened again, the card says it stopped and offers to list again, rather than listing for ever.
+  app.doc.getElementById('page-media').click();
+  assert.equal(app.doc.querySelector('#result .playlist__meta').textContent, '0 videos · stopped early');
+  assert.equal(app.doc.querySelector('#result .playlist__loading'), null);
+  const again = app.doc.querySelectorAll('#result .playlist__empty button').find((b) => b.textContent === 'Try again');
+  const listedAgain = app.waitForInvoke('list_playlist');
+  again.click();
+  const second = await listedAgain;
+
+  // Stopped part way, what was found stays to choose from.
+  app.emit('playlist', {
+    kind: 'entries',
+    run: second.args.run,
+    entries: [{ id: 'b1', title: 'One', url: 'https://www.youtube.com/watch?v=b1' }],
+  });
+  await tick();
+  app.doc.getElementById('found-panel-close').click();
+  assert.equal(app.doc.querySelector('#result .playlist__meta').textContent, '1 video · stopped early');
+  assert.equal(app.doc.querySelector('#result .playlist__save').textContent, 'Save 1 video');
+  assert.ok(app.doc.querySelectorAll('#result .playlist__list button').some((b) => b.textContent === 'List again'));
 });
