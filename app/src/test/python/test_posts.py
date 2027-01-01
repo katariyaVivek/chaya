@@ -104,6 +104,8 @@ def test_the_sign_in_reaches_gallery_dl_and_its_cache_stays_in_the_app(tmp_path)
     assert config.get(('extractor',), 'cookies') == '/tmp/cookies.txt'
     assert config.get(('cache',), 'file') == str(tmp_path / 'gallery-dl.sqlite3')
     assert config.get(('extractor', 'instagram'), 'videos') == 'merged'
+    assert config.get(('extractor',), 'sleep-429') == 0
+    assert config.get(('extractor', 'twitter'), 'ratelimit') == 'abort'
 
 
 # region when the engine asks gallery-dl
@@ -1446,6 +1448,179 @@ def test_public_items_of_pins_extractor_and_blocks_loopback(tmp_path, monkeypatc
     finally:
         server.shutdown()
         server.server_close()
+
+# endregion
+
+
+# region HTTP 429 rate-limit aborts
+
+
+def _http_response(status_code, reason, url, body=b'{}', headers=None):
+    import requests
+
+    response = requests.Response()
+    response.status_code = status_code
+    response.reason = reason
+    response.url = url
+    response._content = body
+    if headers:
+        response.headers.update(headers)
+    return response
+
+
+def test_gallery_dl_rate_limit_exceptions_are_classified_as_rate_limited():
+    assert engine._kind_of(gdl_exception.AbortExtraction('Rate limit exceeded')) == 'rate_limited'
+    assert engine._kind_of(gdl_exception.HttpError('429 Too Many Requests')) == 'rate_limited'
+
+
+def test_x_post_429_aborts_without_sleeping(tmp_path, monkeypatch, ytdlp_fails):
+    import time
+    from gallery_dl import extractor as gdl_extractor
+
+    ytdlp_fails.message = 'No video could be found in this tweet'
+    real_find = gdl_extractor.find
+    sleeps = []
+    requests_made = []
+
+    def fail_sleep(seconds):
+        sleeps.append(seconds)
+        raise AssertionError(f'unexpected sleep({seconds})')
+
+    def mock_find(url):
+        found = real_find(url)
+        assert found is not None and found.category == 'twitter'
+        found.initialize()
+        found.api._authenticate_guest = lambda: None
+        found.api._transaction_id = lambda req_url, method: None
+
+        def fake_request(method, req_url, **kwargs):
+            requests_made.append((method, req_url))
+            return _http_response(
+                429,
+                'Too Many Requests',
+                req_url,
+                body=b'{"errors":[{"message":"Rate limit exceeded"}]}',
+                headers={'x-rate-limit-remaining': '0', 'x-rate-limit-reset': '9999999999'},
+            )
+
+        monkeypatch.setattr(found.session, 'request', fake_request)
+        return found
+
+    monkeypatch.setattr(time, 'sleep', fail_sleep)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', mock_find)
+
+    result = json.loads(engine.extract('https://x.com/someone/status/42', str(tmp_path)))
+
+    assert result['error']['kind'] == 'rate_limited'
+    assert len(requests_made) == 1
+    assert sleeps == []
+
+
+def test_instagram_post_429_aborts_without_sleeping(tmp_path, monkeypatch, ytdlp_fails):
+    import time
+    from gallery_dl import extractor as gdl_extractor
+    from gallery_dl.extractor import common as gdl_common
+
+    real_find = gdl_extractor.find
+    sleeps = []
+    requests_made = []
+
+    def fail_sleep(seconds):
+        sleeps.append(seconds)
+        raise AssertionError(f'unexpected sleep({seconds})')
+
+    def mock_find(url):
+        found = real_find(url)
+        assert found is not None and found.category == 'instagram'
+        found.initialize()
+
+        def fake_request(method, req_url, **kwargs):
+            requests_made.append((method, req_url))
+            return _http_response(429, 'Too Many Requests', req_url)
+
+        monkeypatch.setattr(found.session, 'request', fake_request)
+        return found
+
+    monkeypatch.setattr(gdl_common.Extractor, 'request_timestamp', 0.0)
+    monkeypatch.setattr(time, 'sleep', fail_sleep)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', mock_find)
+
+    result = json.loads(engine.extract('https://www.instagram.com/p/Cabc123/', str(tmp_path)))
+
+    assert result['error']['kind'] == 'rate_limited'
+    assert len(requests_made) == 1
+    assert sleeps == []
+
+
+def test_pinterest_429_aborts_without_sleeping(tmp_path, monkeypatch, ytdlp_fails):
+    import time
+    from gallery_dl import extractor as gdl_extractor
+    from gallery_dl.extractor import common as gdl_common
+
+    real_find = gdl_extractor.find
+    sleeps = []
+    requests_made = []
+
+    def fail_sleep(seconds):
+        sleeps.append(seconds)
+        raise AssertionError(f'unexpected sleep({seconds})')
+
+    def mock_find(url):
+        found = real_find(url)
+        assert found is not None and found.category == 'pinterest'
+        found.initialize()
+
+        def fake_request(method, req_url, **kwargs):
+            requests_made.append((method, req_url))
+            return _http_response(429, 'Too Many Requests', req_url)
+
+        monkeypatch.setattr(found.session, 'request', fake_request)
+        return found
+
+    monkeypatch.setattr(gdl_common.Extractor, 'request_timestamp', 0.0)
+    monkeypatch.setattr(time, 'sleep', fail_sleep)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', mock_find)
+
+    short_result = json.loads(engine.extract('https://pin.it/abc', str(tmp_path)))
+    assert short_result['error']['kind'] == 'rate_limited'
+    assert len(requests_made) == 1
+    assert sleeps == []
+
+    requests_made.clear()
+    with pytest.raises(gdl_exception.AbortExtraction):
+        posts.items_of('https://www.pinterest.com/pin/1084663891475263837/', str(tmp_path))
+    assert len(requests_made) == 1
+    assert sleeps == []
+
+
+def test_non_429_errors_keep_gallery_dl_retries(tmp_path, monkeypatch):
+    import time
+    from gallery_dl import extractor as gdl_extractor
+    from gallery_dl.extractor import common as gdl_common
+
+    sleeps = []
+    requests_made = []
+
+    monkeypatch.setattr(gdl_common.Extractor, 'request_timestamp', 0.0)
+    monkeypatch.setattr(time, 'sleep', sleeps.append)
+
+    posts._configure(str(tmp_path), None)
+    found = gdl_extractor.find('https://www.pinterest.com/pin/1084663891475263837/')
+    assert found is not None
+    found.initialize()
+
+    def fake_request(method, req_url, **kwargs):
+        requests_made.append((method, req_url))
+        return _http_response(503, 'Service Unavailable', req_url)
+
+    monkeypatch.setattr(found.session, 'request', fake_request)
+
+    with pytest.raises(gdl_exception.HttpError, match='503 Service Unavailable'):
+        found.request('https://www.pinterest.com/pin/1084663891475263837/')
+
+    assert len(requests_made) == 3
+    assert len(sleeps) == 2
+
 
 # endregion
 
