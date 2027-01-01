@@ -275,3 +275,76 @@ def test_public_media_filters_formats_fragments_items_subtitles_and_thumbnail(mo
             ],
         })
 
+
+def test_page_save_ignores_proxy_and_netrc_and_blocks_local_redirects(web, monkeypatch, tmp_path):
+    proxy_asked = []
+    local_asked = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            proxy_asked.append({'path': self.path, 'headers': dict(self.headers)})
+            self.send_response(200)
+            body = b'<html><head><title>Proxied</title></head><body><video src="http://127.0.0.1/p.mp4"></video></body></html>'
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_HEAD = do_CONNECT = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    class Local(BaseHTTPRequestHandler):
+        def do_GET(self):
+            local_asked.append({'path': self.path, 'headers': dict(self.headers)})
+            self.send_error(404)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    proxy = ThreadingHTTPServer(('127.0.0.1', 0), Proxy)
+    local = ThreadingHTTPServer(('127.0.0.2', 0), Local)
+    threading.Thread(target=proxy.serve_forever, args=(0.02,), daemon=True).start()
+    threading.Thread(target=local.serve_forever, args=(0.02,), daemon=True).start()
+    netrc = tmp_path / 'netrc'
+    netrc.write_text('machine 127.0.0.1 login alice password secret\nmachine 127.0.0.2 login bob password secret\n')
+    netrc.chmod(0o600)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setenv('NETRC', str(netrc))
+        monkeypatch.setattr(web.search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+
+        local_url = f'http://127.0.0.2:{local.server_port}/admin'
+        page(web, '/moon', '<video src="/files/moon.mp4"></video>')
+        web.file('/files/moon.mp4')
+        web.pages['/hop'] = (302, {'Location': local_url}, b'')
+
+        # Direct local URL and public->local redirect are both refused without contacting proxy or local host.
+        assert 'error' in json.loads(web.extract.extract(local_url, web.cache, page=True))
+        assert 'error' in json.loads(web.extract.extract(web.address + '/hop', web.cache, page=True))
+        # Public page save still works directly without proxy or .netrc Authorization headers.
+        found = media(web, '/moon')
+        assert [f['url'] for f in found['formats']] == [web.address + '/files/moon.mp4']
+
+        assert proxy_asked == []
+        assert local_asked == []
+        assert web.asked and all('Authorization' not in req['headers'] for req in web.asked)
+
+        # Ordinary downloads (page=False) keep plain YoutubeDL with environment proxy support intact.
+        with web.extract._ytdlp({'quiet': True, 'cachedir': False}, page=False) as plain_ydl:
+            assert plain_ydl.proxies.get('http') == proxy_url
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        local.shutdown()
+        local.server_close()
+
+

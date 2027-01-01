@@ -563,3 +563,105 @@ def test_the_program_searches_one_source_and_takes_words_that_look_like_options(
     assert seen == [('archive', '--big buck', 'video', '/c', False, [], None),
                     ('mine', 'x', None, '/c', True, ['a.example', 'b.example'], None)]
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {'results': []}
+
+
+# --- Public-only isolation ---
+
+
+def _start_local_server(host='127.0.0.1', status_code=200, body=b'ok', headers=None):
+    recorded = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            recorded.append({'method': self.command, 'path': self.path, 'headers': dict(self.headers)})
+            self.send_response(status_code)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_HEAD = do_CONNECT = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer((host, 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    return server, recorded
+
+
+def test_public_session_ignores_proxy_netrc_and_blocks_redirect_to_local(web, monkeypatch, tmp_path):
+    proxy, proxy_asked = _start_local_server('127.0.0.1', status_code=200, body=b'proxied')
+    local, local_asked = _start_local_server('127.0.0.2', status_code=200, body=b'secret')
+    netrc = tmp_path / 'netrc'
+    netrc.write_text('machine 127.0.0.1 login alice password secret\nmachine 127.0.0.2 login bob password secret\n')
+    netrc.chmod(0o600)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setenv('NETRC', str(netrc))
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+
+        web.pages['/ok'] = (200, {'Content-Type': 'text/plain'}, b'hello')
+        web.pages['/hop'] = (302, {'Location': f'http://127.0.0.2:{local.server_port}/admin'}, b'')
+
+        with search._public_session() as session:
+            assert session.trust_env is False
+            answer = search._get_public(session, web.address + '/ok', {}, (5, 5))
+            assert answer is not None and answer.status_code == 200
+            answer.close()
+            assert search._get_public(session, web.address + '/hop', {}, (5, 5)) is None
+            assert search._get_public(session, f'http://127.0.0.2:{local.server_port}/admin', {}, (5, 5)) is None
+
+        assert proxy_asked == []
+        assert local_asked == []
+        assert web.asked and all('Authorization' not in req['headers'] for req in web.asked)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        local.shutdown()
+        local.server_close()
+
+
+def test_search_ytdlp_uses_public_rh_and_ignores_proxy(monkeypatch):
+    proxy, proxy_asked = _start_local_server('127.0.0.1', status_code=200, body=b'proxied')
+    local_asked = []
+    real_create_connection = socket.create_connection
+    real_getaddrinfo = socket.getaddrinfo
+
+    def spy_create_connection(address, *args, **kwargs):
+        if address[0] in ('127.0.0.1', '127.0.0.2', '::1'):
+            local_asked.append(address)
+        return real_create_connection(address, *args, **kwargs)
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == 'www.youtube.com':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.2', port or 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: address.is_global)
+        monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+        monkeypatch.setattr(socket, 'create_connection', spy_create_connection)
+
+        with search._ytdlp(None, retries=0, extractor_retries=0) as ydl:
+            videos, wrong = search._entries(ydl, 'https://www.youtube.com/results?search_query=moon', 'moon', 'video')
+
+        assert videos == []
+        assert wrong is not None
+        assert proxy_asked == []
+        assert local_asked == []
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+

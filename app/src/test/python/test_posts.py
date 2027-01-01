@@ -1622,6 +1622,130 @@ def test_non_429_errors_keep_gallery_dl_retries(tmp_path, monkeypatch):
     assert len(sleeps) == 2
 
 
+def test_public_posts_ignore_proxy_and_netrc_while_ordinary_downloads_keep_proxy(tmp_path, monkeypatch):
+    import http.server
+    from gallery_dl import config as gdl_config
+    from gallery_dl import extractor as gdl_extractor
+    from chaya_engine import search
+
+    proxy_asked = []
+    local_asked = []
+    public_asked = []
+
+    class _Proxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            proxy_asked.append({'path': self.path, 'headers': dict(self.headers)})
+            self.send_response(302)
+            self.send_header('Location', 'https://www.pinterest.com/pin/1084663891475263837/')
+            self.end_headers()
+
+        do_HEAD = do_CONNECT = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    class _Local(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            local_asked.append({'path': self.path, 'headers': dict(self.headers)})
+            self.send_error(404)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    local_server = _start_local_http_server('127.0.0.2', _Local)
+    local_url = f'http://127.0.0.2:{local_server.server_port}/secret'
+
+    class _PublicHop(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            public_asked.append({'path': self.path, 'headers': dict(self.headers)})
+            self.send_response(302)
+            self.send_header('Location', local_url)
+            self.end_headers()
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    proxy_server = _start_local_http_server('127.0.0.1', _Proxy)
+    public_server = _start_local_http_server('127.0.0.1', _PublicHop)
+    public_url = f'http://127.0.0.1:{public_server.server_port}/hop'
+
+    netrc = tmp_path / 'netrc'
+    netrc.write_text('machine 127.0.0.1 login alice password secret\nmachine 127.0.0.2 login bob password secret\n')
+    netrc.chmod(0o600)
+
+    seen_trust_env = []
+
+    def make_tco_find(target_url):
+        def _find(url):
+            gdl_config.set(('extractor',), 'retries', 0)
+            found = gdl_extractor.find(url)
+            orig_items = found.items
+            orig_request_location = found.request_location
+
+            def request_target(target, **kwargs):
+                return orig_request_location(target_url, headers=kwargs.get('headers'), allow_redirects=True)
+
+            def wrapped_items():
+                seen_trust_env.append(found.session.trust_env)
+                return orig_items()
+
+            found.request_location = request_target
+            found.items = wrapped_items
+            return found
+
+        return _find
+
+    def make_pin_find(target_url):
+        def _find(url):
+            gdl_config.set(('extractor',), 'retries', 0)
+            found = gdl_extractor.find(url)
+            orig_request_location = found.request_location
+
+            def request_target(target, **kwargs):
+                return orig_request_location(target_url, **kwargs)
+
+            found.request_location = request_target
+            return found
+
+        return _find
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy_server.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setenv('NETRC', str(netrc))
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+
+        # Public post lookup: refuses direct local target and public->local redirect, ignoring proxy and .netrc.
+        with pytest.raises((gdl_exception.HttpError, OSError)):
+            posts.items_of('https://t.co/abc1234567', str(tmp_path), find=make_tco_find(local_url), public=True)
+        with pytest.raises((gdl_exception.HttpError, OSError)):
+            posts.items_of('https://t.co/abc1234567', str(tmp_path), find=make_tco_find(public_url), public=True)
+        assert seen_trust_env == [False, False]
+        assert proxy_asked == []
+        assert local_asked == []
+        assert public_asked and all('Authorization' not in req['headers'] for req in public_asked)
+
+        # Ordinary post lookup (public=False): keeps trust_env=True and routes through HTTP_PROXY as before.
+        resolved = posts.resolve_pin('https://pin.it/abc', str(tmp_path), find=make_pin_find(local_url), public=False)
+        assert resolved == 'https://www.pinterest.com/pin/1084663891475263837/'
+        assert len(proxy_asked) == 1
+        assert local_asked == []
+    finally:
+        proxy_server.shutdown()
+        proxy_server.server_close()
+        public_server.shutdown()
+        public_server.server_close()
+        local_server.shutdown()
+        local_server.server_close()
+
+
 # endregion
 
 # endregion
