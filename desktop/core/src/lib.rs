@@ -24,6 +24,7 @@ pub mod media;
 pub mod own;
 pub mod pipeline;
 pub mod placement;
+pub mod playlist;
 pub mod program;
 pub mod risk;
 pub mod search;

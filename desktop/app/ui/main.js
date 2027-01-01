@@ -44,6 +44,20 @@ import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroO
 import { firstPick, offerFound } from './found.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 import { seekKey, tabKey as playerTabKey, applyRovingTabIndex, moveRovingFocus } from './player-keys.js';
+import {
+  PLAYLIST_QUALITIES,
+  createPlaylistState,
+  appendPlaylistEntries,
+  isVideoSelected,
+  toggleVideo,
+  selectAllVideos,
+  clearSelectedVideos,
+  selectedVideos,
+  playlistHeaderTitle,
+  playlistCountText,
+  playlistSaveLabel,
+  playlistSaveCaption,
+} from './playlist.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -318,10 +332,11 @@ async function lookUpResult(url, place) {
   }
 }
 
-/** A video or post is looked up; other http(s) links are checked for media with automatic webpage fallback; words open in the page. */
+/** A video or post is looked up; playlists open the picker card; other http(s) links are checked for media with automatic webpage fallback; words open in the page. */
 function show(link, text, { fallbackToPage = true } = {}) {
-  if (link.kind === 'media' || link.kind === 'account') {
+  if (link.kind === 'media' || link.kind === 'account' || link.kind === 'playlist') {
     if (link.kind === 'media') lookUp(link);
+    else if (link.kind === 'playlist') showPlaylist(link);
     else showAccount(link);
     // While a page is open the card is in the panel beside it, opened since the person asked for it.
     if (browsing) openMedia(true);
@@ -338,6 +353,7 @@ function show(link, text, { fallbackToPage = true } = {}) {
  * sign-in only when they choose it; without one, the sites show a visitor little or nothing.
  */
 async function showAccount(link) {
+  stopPlaylistListing();
   const ask = ++looking;
   resultNoun = 'account';
   const card = template.content.firstElementChild.cloneNode(true);
@@ -389,8 +405,18 @@ function showProblem(text, note) {
 
 /** Bumped whenever the link on show changes, so a late answer for a link already left is dropped. */
 let looking = 0;
+/** Bumped for each playlist flat-listing run; late events from an earlier run are ignored. */
+let playlistRun = 0;
+/** Active playlist picker controller, or null when no playlist card is open. */
+let activePlaylist = null;
 /** The row of a found file whose lookup has not answered; another lookup takes its card away. */
 let waitingRow = null;
+
+function stopPlaylistListing() {
+  if (!activePlaylist) return;
+  activePlaylist = null;
+  tauri?.core.invoke('stop_playlist').catch(() => {});
+}
 
 function leaveRow(next = null) {
   if (waitingRow && waitingRow !== next) {
@@ -403,9 +429,328 @@ function leaveRow(next = null) {
 }
 
 function forget() {
+  stopPlaylistListing();
   looking++;
   leaveRow();
   result.replaceChildren();
+}
+
+/**
+ * YouTube playlist or channel picker card: streams flat entries signed out and queues the chosen
+ * videos for lazy per-video extraction in the download queue.
+ */
+function showPlaylist(link) {
+  stopPlaylistListing();
+  const ask = ++looking;
+  const run = ++playlistRun;
+  leaveRow();
+  resultNoun = link.playlistKind === 'channel' ? 'channel' : 'playlist';
+
+  const state = createPlaylistState(link, { makeSubtitles: Boolean(speech.settings?.everyDownload) });
+  const card = document.createElement('section');
+  card.className = 'card card--playlist glass';
+  card.setAttribute('aria-label', playlistHeaderTitle(state));
+
+  // Header: title, streaming/done count, and close button
+  const head = document.createElement('div');
+  head.className = 'playlist__head';
+  const headText = document.createElement('div');
+  headText.className = 'playlist__head-text';
+  const titleEl = document.createElement('h2');
+  titleEl.className = 'card__title playlist__title';
+  titleEl.textContent = playlistHeaderTitle(state);
+  const metaEl = document.createElement('p');
+  metaEl.className = 'card__meta playlist__meta num';
+  metaEl.setAttribute('role', 'status');
+  metaEl.setAttribute('aria-live', 'polite');
+  metaEl.textContent = playlistCountText(state);
+  headText.append(titleEl, metaEl);
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'icon-btn playlist__close pressable';
+  closeBtn.setAttribute('aria-label', 'Close playlist');
+  closeBtn.title = 'Close';
+  closeBtn.innerHTML = iconMarkup('i-close');
+  closeBtn.addEventListener('click', () => {
+    stopPlaylistListing();
+    forget();
+  });
+  head.append(headText, closeBtn);
+
+  // Selection toolbar
+  const toolbar = document.createElement('div');
+  toolbar.className = 'playlist__toolbar';
+  const chosenEl = span('playlist__chosen num', '0 chosen');
+  const bulk = document.createElement('div');
+  bulk.className = 'playlist__bulk';
+  const selectAllBtn = document.createElement('button');
+  selectAllBtn.type = 'button';
+  selectAllBtn.className = 'playlist__link';
+  selectAllBtn.textContent = 'Select all';
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'playlist__link';
+  clearBtn.textContent = 'Clear';
+  bulk.append(selectAllBtn, clearBtn);
+  toolbar.append(chosenEl, bulk);
+
+  // Scrollable video list
+  const listEl = document.createElement('div');
+  listEl.className = 'playlist__list';
+  listEl.setAttribute('role', 'list');
+  const loadingRow = document.createElement('div');
+  loadingRow.className = 'playlist__loading';
+  loadingRow.append(finding('Listing videos…'));
+  listEl.append(loadingRow);
+
+  // Footer: Quality chips + compact Make subtitles + Save button + caption
+  const footer = document.createElement('div');
+  footer.className = 'playlist__footer';
+
+  const qualLabel = span('playlist__section-label', 'Quality');
+  const qualGroup = document.createElement('div');
+  qualGroup.className = 'playlist__qualities';
+  qualGroup.setAttribute('role', 'radiogroup');
+  qualGroup.setAttribute('aria-label', 'Quality');
+
+  const qualButtons = PLAYLIST_QUALITIES.map((q) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'playlist__chip pressable';
+    btn.setAttribute('role', 'radio');
+    btn.dataset.wanted = q.id;
+    btn.textContent = q.label;
+    btn.addEventListener('click', () => pickQuality(q.id));
+    qualGroup.append(btn);
+    return btn;
+  });
+
+  qualGroup.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const at = PLAYLIST_QUALITIES.findIndex((q) => q.id === state.wanted);
+    const next = PLAYLIST_QUALITIES[(at + step + PLAYLIST_QUALITIES.length) % PLAYLIST_QUALITIES.length];
+    pickQuality(next.id, true);
+  });
+
+  const subsWrap = document.createElement('label');
+  subsWrap.className = 'paste-subs__toggle playlist__subs';
+  const subsCheck = document.createElement('input');
+  subsCheck.type = 'checkbox';
+  subsCheck.className = 'paste-subs__check';
+  subsCheck.checked = state.makeSubtitles;
+  subsWrap.append(subsCheck, span('paste-subs__label', 'Make subtitles'));
+  subsCheck.addEventListener('change', () => {
+    state.makeSubtitles = subsCheck.checked;
+    syncFooter();
+  });
+
+  const actions = document.createElement('div');
+  actions.className = 'card__actions playlist__actions';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'pill pill--primary glass pressable playlist__save';
+  saveBtn.disabled = true;
+  actions.append(saveBtn);
+  if (!browsing) {
+    actions.append(pill('Open webpage', () => openPage(link.url, true)));
+  }
+
+  const captionEl = paragraph('', 'paste-subs__caption playlist__caption');
+  const errorSlot = document.createElement('div');
+  errorSlot.className = 'playlist__error-slot';
+
+  footer.append(qualLabel, qualGroup, subsWrap, actions, captionEl, errorSlot);
+  card.append(head, toolbar, listEl, footer);
+  result.replaceChildren(card);
+
+  const rowChecks = new Map();
+  let saving = false;
+
+  function syncSelectionUi() {
+    const picked = selectedVideos(state);
+    chosenEl.textContent = `${picked.length} chosen`;
+    for (const [id, input] of rowChecks) {
+      input.checked = isVideoSelected(state, id);
+    }
+    selectAllBtn.disabled = state.entries.length === 0 || picked.length === state.entries.length;
+    clearBtn.disabled = picked.length === 0;
+    syncFooter();
+  }
+
+  function syncFooter() {
+    const pickedCount = selectedVideos(state).length;
+    const isAudio = state.wanted === 'sound';
+    subsWrap.hidden = isAudio;
+    if (!saving) {
+      saveBtn.textContent = playlistSaveLabel(pickedCount);
+      saveBtn.disabled = pickedCount === 0;
+    }
+    captionEl.textContent = playlistSaveCaption(state.wanted, state.makeSubtitles);
+  }
+
+  function pickQuality(wanted, focus = false) {
+    state.wanted = wanted;
+    qualButtons.forEach((btn) => {
+      const checked = btn.dataset.wanted === wanted;
+      btn.setAttribute('aria-checked', String(checked));
+      btn.tabIndex = checked ? 0 : -1;
+      if (checked && focus) btn.focus();
+    });
+    syncFooter();
+  }
+
+  function appendRows(entries) {
+    if (loadingRow.isConnected && entries.length > 0) loadingRow.remove();
+    const nodes = [];
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'playlist__row';
+      row.setAttribute('role', 'listitem');
+
+      const label = document.createElement('label');
+      label.className = 'playlist__item';
+
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'playlist__check';
+      check.checked = isVideoSelected(state, entry.id);
+      check.addEventListener('change', () => {
+        toggleVideo(state, entry.id);
+        syncSelectionUi();
+      });
+      rowChecks.set(entry.id, check);
+
+      const thumb = document.createElement('div');
+      thumb.className = 'playlist__thumb';
+      if (entry.thumbnail?.startsWith('https://')) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        img.addEventListener('error', () => img.remove(), { once: true });
+        img.src = entry.thumbnail;
+        thumb.append(img);
+      }
+
+      const info = document.createElement('div');
+      info.className = 'playlist__info';
+      const name = span('playlist__item-title', entry.title || entry.id);
+      info.append(name);
+      if (entry.durationText) {
+        info.append(span('playlist__duration num', entry.durationText));
+      }
+
+      label.append(check, thumb, info);
+      row.append(label);
+      nodes.push(row);
+    }
+    listEl.append(...nodes);
+  }
+
+  selectAllBtn.addEventListener('click', () => {
+    selectAllVideos(state);
+    syncSelectionUi();
+  });
+  clearBtn.addEventListener('click', () => {
+    clearSelectedVideos(state);
+    syncSelectionUi();
+  });
+
+  saveBtn.addEventListener('click', async () => {
+    const picked = selectedVideos(state);
+    if (!picked.length || saving) return;
+    saving = true;
+    saveBtn.disabled = true;
+    errorSlot.replaceChildren();
+    const subtitlePlan = state.wanted !== 'sound' && state.makeSubtitles
+      ? { makeSubtitles: true, targetLanguage: null }
+      : null;
+    try {
+      const started = await tauri.core.invoke('save_playlist', {
+        videos: picked.map((v) => ({ id: v.id, title: v.title, url: v.url, thumbnail: v.thumbnail ?? null })),
+        wanted: state.wanted,
+        subtitlePlan,
+      });
+      started.filter((t) => !tasks.has(t.id)).forEach(taskChanged);
+      saveBtn.textContent = `Queued ${started.length} ${started.length === 1 ? 'video' : 'videos'}`;
+    } catch (message) {
+      saving = false;
+      errorSlot.replaceChildren(paragraph(String(message), 'card__error'));
+      syncFooter();
+    }
+  });
+
+  pickQuality(state.wanted);
+  syncSelectionUi();
+
+  activePlaylist = {
+    run,
+    onEntries(incoming) {
+      if (ask !== looking) return;
+      const before = state.entries.length;
+      const added = appendPlaylistEntries(state, incoming);
+      if (added > 0) {
+        appendRows(state.entries.slice(before));
+        metaEl.textContent = playlistCountText(state);
+        syncSelectionUi();
+      }
+    },
+    onDone({ skipped = 0, title = null, stopped = false }) {
+      if (ask !== looking) return;
+      state.loading = false;
+      state.skipped = skipped;
+      state.stopped = stopped;
+      if (title) state.title = title;
+      if (loadingRow.isConnected) loadingRow.remove();
+      titleEl.textContent = playlistHeaderTitle(state);
+      card.setAttribute('aria-label', playlistHeaderTitle(state));
+      metaEl.textContent = playlistCountText(state);
+      if (state.entries.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'playlist__empty';
+        empty.append(paragraph('No videos were found here.', 'card__note'));
+        const retryRow = document.createElement('div');
+        retryRow.className = 'card__actions';
+        retryRow.append(pill('Try again', () => showPlaylist(link)));
+        if (!browsing) retryRow.append(pill('Open webpage', () => openPage(link.url, true)));
+        empty.append(retryRow);
+        listEl.replaceChildren(empty);
+      }
+      syncSelectionUi();
+    },
+    onFailed(message) {
+      if (ask !== looking) return;
+      state.loading = false;
+      state.error = message;
+      if (loadingRow.isConnected) loadingRow.remove();
+      card.classList.add('card--failed');
+      metaEl.textContent = message;
+      if (state.entries.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'playlist__empty';
+        const retryRow = document.createElement('div');
+        retryRow.className = 'card__actions';
+        retryRow.append(pill('Try again', () => showPlaylist(link)));
+        if (!browsing) retryRow.append(pill('Open webpage', () => openPage(link.url, true)));
+        empty.append(retryRow);
+        listEl.replaceChildren(empty);
+      }
+      syncSelectionUi();
+    },
+  };
+
+  tauri?.core.invoke('list_playlist', { run, url: link.url }).catch((error) => {
+    activePlaylist?.onFailed(String(error || "Chaya couldn't list this playlist. Try again in a moment."));
+  });
+}
+
+function handlePlaylistEvent(payload) {
+  if (!activePlaylist || payload?.run !== activePlaylist.run) return;
+  if (payload.kind === 'entries') activePlaylist.onEntries(payload.entries);
+  else if (payload.kind === 'done') activePlaylist.onDone(payload);
+  else if (payload.kind === 'failed') activePlaylist.onFailed(payload.message);
 }
 
 /** Failures worth another try as they are; the others need something about the link to change. */
@@ -432,6 +777,7 @@ function lookUp(link, useSignIn = false, { fallbackToPage = false, place = null 
     withSignIn: () => lookUp(link, true, { place }),
     // The site asks for its sign-in on its own page; once signed in there, that page is looked up again.
     signInFirst: () => openPage(link.url, true),
+    playlist: link.playlist ?? null,
   });
 }
 
@@ -440,6 +786,7 @@ function lookUp(link, useSignIn = false, { fallbackToPage = false, place = null 
  * its choices, and `again` looks it up again.
  */
 async function showLookup(lookup) {
+  if (!lookup.place) stopPlaylistListing();
   const ask = ++looking;
   leaveRow(lookup.place);
   if (!lookup.place) resultNoun = lookup.noun ?? '';
@@ -503,6 +850,22 @@ function showFound(card, lookup, found) {
     if (found.moreLater) {
       parts.push(paragraph("Some of this video's qualities come in a form Chaya for Windows can't save yet.", 'card__note'));
     }
+  }
+  if (lookup.playlist && !lookup.place) {
+    const playlistActions = document.createElement('div');
+    playlistActions.className = 'card__actions';
+    playlistActions.append(
+      pill('View whole playlist', () =>
+        showPlaylist({
+          kind: 'playlist',
+          playlistKind: 'playlist',
+          id: lookup.playlist.id,
+          url: `https://www.youtube.com/playlist?list=${lookup.playlist.id}`,
+          site: 'YouTube',
+        }),
+      ),
+    );
+    parts.push(playlistActions);
   }
   state.replaceChildren(...parts);
   enhanceSelects(state);
@@ -650,9 +1013,20 @@ function showFailed(card, lookup, failed) {
   state.replaceChildren();
   const actions = document.createElement('div');
   actions.className = 'card__actions';
+  const viewWholePlaylist = () =>
+    pill('View whole playlist', () =>
+      showPlaylist({
+        kind: 'playlist',
+        playlistKind: 'playlist',
+        id: lookup.playlist.id,
+        url: `https://www.youtube.com/playlist?list=${lookup.playlist.id}`,
+        site: 'YouTube',
+      }),
+    );
   if (RETRYABLE.has(failed.reason)) actions.append(pill('Try again', () => lookup.again()));
   if (failed.signIn === 'use' && lookup.withSignIn) {
     actions.append(pill('Use my sign-in', () => lookup.withSignIn(), true));
+    if (lookup.playlist && !lookup.place) actions.append(viewWholePlaylist());
     if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `This uses the ${lookup.site} account you're signed in to in Chaya's browser. Some sites limit accounts ` +
@@ -663,6 +1037,7 @@ function showFailed(card, lookup, failed) {
   }
   if (failed.signIn === 'signInFirst' && lookup.signInFirst) {
     actions.append(pill(`Sign in to ${lookup.site}`, () => lookup.signInFirst(), true));
+    if (lookup.playlist && !lookup.place) actions.append(viewWholePlaylist());
     if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `Sign in to ${lookup.site} in Chaya's browser. Once you're signed in, this link is looked up there again.`,
@@ -670,6 +1045,7 @@ function showFailed(card, lookup, failed) {
     ));
     return;
   }
+  if (lookup.playlist && !lookup.place) actions.append(viewWholePlaylist());
   if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
   if (actions.childElementCount) state.append(actions);
 }
@@ -1115,6 +1491,7 @@ function metaOf(task) {
         if (task.speed > 0) parts.push(`${fileSize(task.speed)}/s`);
         return parts.join(' · ');
       }
+      if (task.step === 'finding') return 'Finding video…';
       if (task.step === 'joining') return 'Joining picture and sound';
       // A stream arrives as pieces, then becomes one file.
       if (task.step === 'saving') {
@@ -4049,6 +4426,7 @@ async function followPage(url) {
     const link = await tauri.core.invoke('recognise_link', { text: url });
     if (url !== pageLookedAt || !browsing) return;
     if (link.kind === 'media') lookUp(link);
+    else if (link.kind === 'playlist') showPlaylist(link);
     else if (link.kind === 'account') showAccount(link);
     else forget();
   } catch {
@@ -4147,6 +4525,7 @@ function drawMedia(open) {
   drawPanel(mediaPanel, open);
   mediaButton.setAttribute('aria-expanded', String(open));
   if (open) mediaButton.classList.remove('page-media--new');
+  else if (activePlaylist) stopPlaylistListing();
   showPageView({ glide: true });
 }
 
@@ -6317,6 +6696,7 @@ async function retryExport(job, toast) {
 // The page is made shorter for the notices while they show (`aboveToasts`), and longer again after.
 new ResizeObserver(placePage).observe(toasts);
 tauri?.event.listen('export', ({ payload }) => exportChanged(payload));
+tauri?.event.listen('playlist', ({ payload }) => handlePlaylistEvent(payload));
 loadExports();
 
 // ── Subtitles put right ─────────────────────────────────────────────────────────────────────

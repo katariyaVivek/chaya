@@ -24,10 +24,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 
+use crate::chapters::Chapter;
+use crate::copied::Wanted;
+use crate::engine::{cancel_flag, CancelFlag, CancelOnDrop};
 use crate::library::{site_of, Site};
 use crate::media::LookupFrom;
+use crate::playlist::wanted_label;
 use crate::subtitles::{self, FromSite};
 
 use super::archive::{self, Account, ArchiveProgress, ListRequest, Listed, Lister, Packed};
@@ -40,6 +44,8 @@ use super::stream;
 use crate::own;
 
 pub const AT_ONCE: usize = 3;
+/// Maximum number of deferred playlist video lookups running at the same time.
+pub const DEFERRED_LOOKUPS_AT_ONCE: usize = 2;
 /// How often progress reaches the window.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// How long a video's subtitles may take to arrive, and how big they may be.
@@ -116,6 +122,10 @@ pub struct Task {
     /// The site's subtitles, saved next to the file once it is whole ("name.en.srt").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitles: Option<FromSite>,
+    /// Quality cap for a deferred download (e.g. a playlist video) whose media address is looked up only when its
+    /// turn in the queue comes. Cleared once resolved into `source` and final `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<Wanted>,
 }
 
 /// The steps of a download whose picture and sound come apart, or that is a stream. What is left is decided
@@ -124,6 +134,8 @@ pub struct Task {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Step {
+    /// Looking up a deferred video's stream address when its turn comes.
+    Finding,
     Picture,
     Sound,
     Joining,
@@ -302,6 +314,37 @@ pub struct NewArchive {
     pub folder: PathBuf,
 }
 
+/// One video queued from a playlist or channel before its stream address is looked up.
+#[derive(Clone, Debug)]
+pub struct NewDeferred {
+    pub title: String,
+    pub page_url: String,
+    pub wanted: Wanted,
+    pub folder: PathBuf,
+    pub thumbnail: Option<String>,
+}
+
+/// Resolved tracks and metadata returned by a [`DeferredResolver`] when a queued video's turn arrives.
+#[derive(Clone, Debug)]
+pub struct ResolvedDeferred {
+    pub title: Option<String>,
+    pub choice: String,
+    pub kind: Kind,
+    pub file_name: String,
+    pub source: Source,
+    pub sound: Option<Source>,
+    pub thumbnail: Option<String>,
+    pub subtitles: Option<FromSite>,
+    pub chapters: Vec<Chapter>,
+}
+
+/// Looks up one deferred video's watch address signed out when its turn in the queue arrives.
+pub type DeferredResolver = Arc<
+    dyn Fn(Task, Wanted, CancelFlag) -> Pin<Box<dyn Future<Output = Result<ResolvedDeferred, DownloadError>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// A download's addresses, from looking its link up again: the sites' addresses expire.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fresh {
@@ -409,6 +452,10 @@ struct Inner {
     unread_store: std::sync::atomic::AtomicBool,
     /// What lists an account for its ZIP; without it, such downloads fail.
     lister: Mutex<Option<Lister>>,
+    /// Resolves deferred playlist videos when their turn comes; without it, such downloads fail.
+    deferred_resolver: Mutex<Option<DeferredResolver>>,
+    /// Bounds concurrent deferred video lookups so a large playlist looks up only a few at once.
+    deferred_sem: Arc<Semaphore>,
     #[cfg(test)]
     save_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -568,6 +615,8 @@ impl Manager {
                 session: Mutex::new(None),
                 unread_store: std::sync::atomic::AtomicBool::new(found == Found::Unread),
                 lister: Mutex::new(None),
+                deferred_resolver: Mutex::new(None),
+                deferred_sem: Arc::new(Semaphore::new(DEFERRED_LOOKUPS_AT_ONCE.min(at_once.max(1)))),
                 #[cfg(test)]
                 save_count: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
@@ -627,6 +676,11 @@ impl Manager {
     /// Sets what lists an account's files for its ZIP (the engine's `profile` command).
     pub fn set_lister(&self, lister: Option<Lister>) {
         *lock(&self.inner.lister) = lister;
+    }
+
+    /// Sets what looks up deferred playlist videos when their turn in the queue arrives.
+    pub fn set_deferred_resolver(&self, resolver: DeferredResolver) {
+        *lock(&self.inner.deferred_resolver) = Some(resolver);
     }
 
     #[cfg(test)]
@@ -735,6 +789,7 @@ impl Manager {
                 subtitles: None,
             },
             Some(new.account),
+            None,
             |_| {},
         )
     }
@@ -747,7 +802,39 @@ impl Manager {
     /// or can be started by `pump`. Callers use this to persist per-video metadata (chapters, subtitle pipeline) so a
     /// fast download can never complete before that metadata is on disk.
     pub fn add_with_setup(&self, new: NewDownload, before_start: impl FnOnce(u64)) -> Task {
-        self.add_task(new, None, before_start)
+        self.add_task(new, None, None, before_start)
+    }
+
+    /// Queues a deferred video whose stream address will be looked up signed out when its turn comes.
+    /// Stores the watch address and `Wanted` quality cap in `downloads.json` before `pump` can start it.
+    pub fn add_deferred(&self, new: NewDeferred) -> Task {
+        self.add_deferred_with_setup(new, |_| {})
+    }
+
+    /// Like [`Manager::add_deferred`], running `before_start` with the assigned download ID before the task enters
+    /// the queue or can be started by `pump`.
+    pub fn add_deferred_with_setup(&self, new: NewDeferred, before_start: impl FnOnce(u64)) -> Task {
+        let (kind, ext) = if new.wanted == Wanted::Sound { (Kind::Audio, "m4a") } else { (Kind::Video, "mp4") };
+        let file_name = names::file_name(&new.title, None, ext);
+        self.add_task(
+            NewDownload {
+                title: new.title,
+                page_url: new.page_url,
+                lookup_from: Some(LookupFrom::Link { sign_in: false }),
+                choice: wanted_label(new.wanted).into(),
+                kind,
+                file_name,
+                folder: new.folder,
+                source: Source::default(),
+                sound: None,
+                thumbnail: new.thumbnail,
+                group: None,
+                subtitles: None,
+            },
+            None,
+            Some(new.wanted),
+            before_start,
+        )
     }
 
     fn next_id(&self) -> u64 {
@@ -787,6 +874,7 @@ impl Manager {
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             tasks.push(task.clone());
             task
@@ -795,7 +883,13 @@ impl Manager {
         (task, true)
     }
 
-    fn add_task(&self, new: NewDownload, account: Option<Account>, before_start: impl FnOnce(u64)) -> Task {
+    fn add_task(
+        &self,
+        new: NewDownload,
+        account: Option<Account>,
+        deferred: Option<Wanted>,
+        before_start: impl FnOnce(u64),
+    ) -> Task {
         let id = self.next_id();
         before_start(id);
         let task = {
@@ -823,6 +917,7 @@ impl Manager {
                 account,
                 archive: None,
                 subtitles: new.subtitles,
+                deferred,
             };
             tasks.push(task.clone());
             task
@@ -1064,8 +1159,9 @@ impl Manager {
 
     async fn run(&self, mut task: Task, retry: bool, stop: watch::Receiver<bool>) {
         let mut guard = RunGuard::new(self.clone(), task.id);
-        let part = task.part_path();
         let result = self.transfer(&mut task, retry, &stop).await;
+        // Recompute after transfer because resolving a deferred task updates `task.path` to the final filename.
+        let part = task.part_path();
         // Not signalled means nobody paused or cancelled it while it ran.
         let still_running = !*stop.borrow();
         if self.get(task.id).is_none() {
@@ -1286,6 +1382,14 @@ impl Manager {
         if task.account.is_some() {
             return self.make_archive(task, retry, stop).await;
         }
+        if let Some(wanted) = task.deferred {
+            if self.resolve_deferred(task, wanted, stop).await? == Outcome::Stopped {
+                return Ok(Outcome::Stopped);
+            }
+            // Freshly resolved just now; no pre-fetch refresh needed on this turn.
+            let result = self.fetch_task(task, stop).await;
+            return result;
+        }
         let mut lookup = if retry {
             let result = self.refresh(task, stop).await;
             if !*stop.borrow() {
@@ -1311,6 +1415,113 @@ impl Manager {
             RefreshOutcome::KeptOld if error.refused() => DownloadError::OldAddressRefused,
             _ => error,
         })
+    }
+
+    /// Resolves a deferred video's stream address when its turn comes, bounded by `deferred_sem`, and re-checks pause
+    /// and cancel state after every wait before committing the resolved tracks or starting the download.
+    async fn resolve_deferred(
+        &self,
+        task: &mut Task,
+        wanted: Wanted,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Outcome, DownloadError> {
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+        let Some(resolver) = lock(&self.inner.deferred_resolver).clone() else {
+            return Err(DownloadError::CouldNotLookUp);
+        };
+        let mut stop_wait = stop.clone();
+        let _permit = tokio::select! {
+            biased;
+            _ = http::until_stopped(&mut stop_wait) => return Ok(Outcome::Stopped),
+            permit = self.inner.deferred_sem.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return Ok(Outcome::Stopped),
+            },
+        };
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+        // Only mark Step::Finding if the task is still actively downloading.
+        let still_active = {
+            let mut tasks = lock(&self.inner.tasks);
+            match tasks.iter_mut().find(|t| t.id == task.id && t.state == State::Downloading) {
+                Some(current) => {
+                    current.step = Some(Step::Finding);
+                    true
+                }
+                None => false,
+            }
+        };
+        if !still_active {
+            return Ok(Outcome::Stopped);
+        }
+        self.changed_async(task.id).await;
+
+        let cancel = cancel_flag();
+        let _cancel_on_drop = CancelOnDrop::new(cancel.clone());
+        let mut stop_lookup = stop.clone();
+        let resolved = tokio::select! {
+            biased;
+            _ = http::until_stopped(&mut stop_lookup) => {
+                cancel.store(true, Ordering::Release);
+                return Ok(Outcome::Stopped);
+            }
+            res = resolver(task.clone(), wanted, cancel.clone()) => res,
+        };
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                if *stop.borrow() {
+                    return Ok(Outcome::Stopped);
+                }
+                if let Some(current) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == task.id) {
+                    current.step = None;
+                }
+                return Err(error);
+            }
+        };
+
+        // Re-check after waiting on the resolver: a pause, cancel, or delete during the lookup stands.
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+        let updated = {
+            let mut running = lock(&self.inner.running);
+            let mut tasks = lock(&self.inner.tasks);
+            let taken = reserved_file_names(&tasks, &running, Some(task.id));
+            let Some(current) = tasks.iter_mut().find(|t| t.id == task.id && t.state == State::Downloading) else {
+                return Ok(Outcome::Stopped);
+            };
+            let folder = current.path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+            let new_path = names::unique_path(&folder, &resolved.file_name, &taken);
+            current.deferred = None;
+            if let Some(title) = resolved.title {
+                current.title = title;
+            }
+            current.choice = resolved.choice;
+            current.kind = resolved.kind;
+            current.path = new_path.clone();
+            current.source = resolved.source;
+            current.sound = resolved.sound;
+            if let Some(thumb) = resolved.thumbnail {
+                current.thumbnail = Some(thumb);
+            }
+            current.subtitles = resolved.subtitles;
+            current.group = None;
+            current.step = None;
+            if let Some(entry) = running.get_mut(&task.id) {
+                entry.path = new_path;
+            }
+            current.clone()
+        };
+        *task = updated;
+        self.changed_async(task.id).await;
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+        Ok(Outcome::Done)
     }
 
     async fn fetch_task(&self, task: &Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
@@ -3165,6 +3376,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         };
         std::fs::write(&store, serde_json::to_vec(&vec![task.clone()]).unwrap()).unwrap();
 
@@ -3319,6 +3531,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         };
         let view = serde_json::to_value(TaskView::from(&task)).unwrap();
         assert_eq!(view["fileName"], "Me at the zoo.m4a");
@@ -3423,6 +3636,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: new.subtitles,
+            deferred: None,
         };
         lock(&manager.inner.tasks).push(task.clone());
         manager.save();
@@ -3795,6 +4009,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         };
 
         assert_eq!(task.lookup_from(), Some(LookupFrom::Link { sign_in: false }));
@@ -3823,6 +4038,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         })
         .unwrap();
         assert_eq!(json["state"], "failed");
@@ -4066,6 +4282,7 @@ mod tests {
             account: Some(Account { platform: Platform::X, username: "someone".into(), sign_in: true }),
             archive: Some(ArchiveProgress { found: 3, saved: 1, listing: false }),
             subtitles: None,
+            deferred: None,
         };
         let json = serde_json::to_value(&task).unwrap();
         assert_eq!(json["kind"], "archive");
@@ -4104,6 +4321,7 @@ mod tests {
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             })
             .collect()
     }
@@ -4201,6 +4419,7 @@ mod tests {
                 url: "https://cdn.example/old.vtt".into(),
                 headers: Default::default(),
             }),
+            deferred: None,
         };
         lock(&s.manager.inner.tasks).push(original.clone());
         s.manager.save();
@@ -5245,6 +5464,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             write_partial(&task, &content[..saved_len], None);
             seed_failed_task(&s.manager, task.clone());
@@ -5314,6 +5534,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             std::fs::write(task.half("picture"), PICTURE).unwrap();
             std::fs::write(task.half("sound"), SOUND).unwrap();
@@ -5374,6 +5595,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             std::fs::write(task.half("stream"), STREAM).unwrap();
             seed_failed_task(&s.manager, task.clone());
@@ -5418,6 +5640,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         };
         write_partial(&task, &content[..saved_len], None);
         std::fs::write(&store, serde_json::to_vec(&vec![task.clone()]).unwrap()).unwrap();
@@ -5486,6 +5709,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         };
         write_partial(&task, &content[..saved_len], None);
         seed_failed_task(&s.manager, task.clone());
@@ -5552,6 +5776,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             seed_failed_task(&s.manager, task.clone());
 
@@ -5803,6 +6028,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         }
     }
 
@@ -6445,6 +6671,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             account: Some(Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false }),
             archive: None,
             subtitles: None,
+            deferred: None,
         };
         std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
 
@@ -7068,6 +7295,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 account: Some(Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false }),
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
 
@@ -7306,6 +7534,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
 
@@ -7511,6 +7740,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 account: None,
                 archive: None,
                 subtitles: None,
+                deferred: None,
             };
             let stream_part = with_suffix(&persisted.half("stream"), ".part");
             std::fs::write(&stream_part, &STREAM[..first_two_end]).unwrap();
@@ -11447,6 +11677,7 @@ exec sleep 60
                     account: Some(Account { platform: Platform::Instagram, username: "someone".into(), sign_in: true }),
                     archive: None,
                     subtitles: None,
+                    deferred: None,
                 };
                 std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
 
@@ -12649,5 +12880,430 @@ exec sleep 60
             assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 0);
             assert!(lock(&s.manager.inner.running).is_empty());
         }
+    }
+
+    fn new_deferred(s: &Setup, title: &str, page_url: &str, wanted: Wanted) -> NewDeferred {
+        NewDeferred {
+            title: title.into(),
+            page_url: page_url.into(),
+            wanted,
+            folder: s.folder.path().join("Downloads"),
+            thumbnail: None,
+        }
+    }
+
+    fn direct_source(url: String) -> Source {
+        Source { url, ..Source::default() }
+    }
+
+    #[tokio::test]
+    async fn deferred_download_resolves_downloads_avoids_name_collision_and_keeps_group_none() {
+        let payload = b"resolved-video-bytes".to_vec();
+        let server = TestServer::with_files(vec![("/v1.mp4".into(), payload.clone())], Behaviour::default());
+        let s = setup(AT_ONCE);
+        let downloads = s.folder.path().join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        // Pre-create a colliding file so names::unique_path must rename the resolved video.
+        std::fs::write(downloads.join("Talk.mp4"), b"existing").unwrap();
+
+        let video_url = server.url("/v1.mp4");
+        s.manager.set_deferred_resolver(Arc::new(move |_task, wanted, _cancel| {
+            let video_url = video_url.clone();
+            Box::pin(async move {
+                assert_eq!(wanted, Wanted::UpTo1080);
+                Ok(ResolvedDeferred {
+                    title: Some("Talk".into()),
+                    choice: "1080p MP4".into(),
+                    kind: Kind::Video,
+                    file_name: "Talk.mp4".into(),
+                    source: direct_source(video_url),
+                    sound: None,
+                    thumbnail: Some("https://img.example/t.jpg".into()),
+                    subtitles: None,
+                    chapters: vec![],
+                })
+            })
+        }));
+
+        let task =
+            s.manager.add_deferred(new_deferred(&s, "Talk", "https://www.youtube.com/watch?v=v1", Wanted::UpTo1080));
+        assert_eq!(task.deferred, Some(Wanted::UpTo1080));
+        assert_eq!(task.group, None);
+
+        wait_not_running(&s.manager, task.id).await;
+        let done = s.manager.get(task.id).unwrap();
+        assert_eq!(done.state, State::Completed);
+        assert_eq!(done.deferred, None);
+        assert_eq!(done.group, None);
+        assert_eq!(done.choice, "1080p MP4");
+        assert_eq!(done.path.file_name().unwrap(), "Talk (2).mp4");
+        assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+        assert_eq!(std::fs::read(downloads.join("Talk.mp4")).unwrap(), b"existing");
+    }
+
+    #[tokio::test]
+    async fn deferred_lookups_are_bounded_to_two_at_once() {
+        use std::sync::atomic::AtomicUsize;
+        let server = TestServer::with_files(
+            vec![
+                ("/1.mp4".into(), b"1".to_vec()),
+                ("/2.mp4".into(), b"2".to_vec()),
+                ("/3.mp4".into(), b"3".to_vec()),
+                ("/4.mp4".into(), b"4".to_vec()),
+            ],
+            Behaviour::default(),
+        );
+        // Allow 4 simultaneous downloads so only DEFERRED_LOOKUPS_AT_ONCE (2) bounds lookups.
+        let s = setup(4);
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = watch::channel(false);
+
+        let active_bg = active.clone();
+        let peak_bg = peak.clone();
+        let urls = [server.url("/1.mp4"), server.url("/2.mp4"), server.url("/3.mp4"), server.url("/4.mp4")];
+        s.manager.set_deferred_resolver(Arc::new(move |task, _wanted, _cancel| {
+            let active = active_bg.clone();
+            let peak = peak_bg.clone();
+            let entered_tx = entered_tx.clone();
+            let mut release_rx = release_rx.clone();
+            let idx: usize = task.title.parse().unwrap();
+            let url = urls[idx - 1].clone();
+            Box::pin(async move {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                let _ = entered_tx.send(idx);
+                let _ = release_rx.wait_for(|&open| open).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(ResolvedDeferred {
+                    title: None,
+                    choice: "720p MP4".into(),
+                    kind: Kind::Video,
+                    file_name: format!("video-{idx}.mp4"),
+                    source: direct_source(url),
+                    sound: None,
+                    thumbnail: None,
+                    subtitles: None,
+                    chapters: vec![],
+                })
+            })
+        }));
+
+        let tasks: Vec<_> = (1..=4)
+            .map(|i| {
+                s.manager.add_deferred(new_deferred(
+                    &s,
+                    &i.to_string(),
+                    &format!("https://www.youtube.com/watch?v=v{i}"),
+                    Wanted::UpTo720,
+                ))
+            })
+            .collect();
+
+        // Wait for the first two lookups to enter the resolver.
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv()).await.unwrap().expect("first lookup");
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv()).await.unwrap().expect("second lookup");
+        tokio::task::yield_now().await;
+        // No third lookup may enter while the first two hold the semaphore.
+        assert!(entered_rx.try_recv().is_err(), "more than two deferred lookups ran at once");
+        assert_eq!(peak.load(Ordering::SeqCst), DEFERRED_LOOKUPS_AT_ONCE);
+
+        let _ = release_tx.send(true);
+        for task in &tasks {
+            wait_not_running(&s.manager, task.id).await;
+            assert_eq!(s.manager.get(task.id).unwrap().state, State::Completed);
+        }
+        assert!(peak.load(Ordering::SeqCst) <= DEFERRED_LOOKUPS_AT_ONCE);
+    }
+
+    #[tokio::test]
+    async fn deferred_download_pause_and_resume_during_lookup() {
+        use std::sync::atomic::AtomicUsize;
+        let payload = b"resumed-video".to_vec();
+        let server = TestServer::with_files(vec![("/v.mp4".into(), payload.clone())], Behaviour::default());
+        let s = setup(AT_ONCE);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = watch::channel(false);
+
+        let calls_bg = calls.clone();
+        let url = server.url("/v.mp4");
+        s.manager.set_deferred_resolver(Arc::new(move |_task, _wanted, cancel| {
+            let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+            let started_tx = started_tx.clone();
+            let mut release_rx = release_rx.clone();
+            let url = url.clone();
+            Box::pin(async move {
+                if call == 1 {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.wait_for(|&open| open).await;
+                    assert!(cancel.load(Ordering::Acquire), "pause must cancel in-flight lookup");
+                }
+                Ok(ResolvedDeferred {
+                    title: None,
+                    choice: "1080p MP4".into(),
+                    kind: Kind::Video,
+                    file_name: "Paused.mp4".into(),
+                    source: direct_source(url),
+                    sound: None,
+                    thumbnail: None,
+                    subtitles: None,
+                    chapters: vec![],
+                })
+            })
+        }));
+
+        let task = s.manager.add_deferred(new_deferred(
+            &s,
+            "Paused",
+            "https://www.youtube.com/watch?v=paused",
+            Wanted::UpTo1080,
+        ));
+        tokio::time::timeout(Duration::from_secs(5), started_rx.recv()).await.unwrap().expect("lookup started");
+        assert_eq!(s.manager.get(task.id).unwrap().step, Some(Step::Finding));
+
+        s.manager.pause(task.id);
+        let _ = release_tx.send(true);
+        wait_not_running(&s.manager, task.id).await;
+
+        let paused = s.manager.get(task.id).unwrap();
+        assert_eq!(paused.state, State::Paused);
+        assert_eq!(paused.deferred, Some(Wanted::UpTo1080), "paused before resolving keeps deferred");
+        assert_eq!(path_request_count(&server, "/v.mp4"), 0);
+
+        s.manager.resume(task.id);
+        wait_not_running(&s.manager, task.id).await;
+        let done = s.manager.get(task.id).unwrap();
+        assert_eq!(done.state, State::Completed);
+        assert_eq!(done.deferred, None);
+        assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn deferred_download_cancel_during_lookup_stops_flag_and_writes_nothing() {
+        let server = TestServer::with_files(vec![("/v.mp4".into(), b"nope".to_vec())], Behaviour::default());
+        let s = setup(AT_ONCE);
+        let downloads = s.folder.path().join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = watch::channel(false);
+        let cancel_observed = Arc::new(AtomicBool::new(false));
+
+        let cancel_observed_bg = cancel_observed.clone();
+        let url = server.url("/v.mp4");
+        s.manager.set_deferred_resolver(Arc::new(move |_task, _wanted, cancel| {
+            let started_tx = started_tx.clone();
+            let mut release_rx = release_rx.clone();
+            let cancel_observed = cancel_observed_bg.clone();
+            let url = url.clone();
+            Box::pin(async move {
+                let _ = started_tx.send(cancel.clone());
+                let _ = release_rx.wait_for(|&open| open).await;
+                cancel_observed.store(cancel.load(Ordering::Acquire), Ordering::Release);
+                Ok(ResolvedDeferred {
+                    title: None,
+                    choice: "1080p MP4".into(),
+                    kind: Kind::Video,
+                    file_name: "Cancelled.mp4".into(),
+                    source: direct_source(url),
+                    sound: None,
+                    thumbnail: None,
+                    subtitles: None,
+                    chapters: vec![],
+                })
+            })
+        }));
+
+        let task = s.manager.add_deferred(new_deferred(
+            &s,
+            "Cancelled",
+            "https://www.youtube.com/watch?v=cancel",
+            Wanted::UpTo1080,
+        ));
+        let lookup_cancel =
+            tokio::time::timeout(Duration::from_secs(5), started_rx.recv()).await.unwrap().expect("lookup started");
+        s.manager.cancel(task.id);
+        let _ = release_tx.send(true);
+        wait_not_running(&s.manager, task.id).await;
+
+        assert!(lookup_cancel.load(Ordering::Acquire), "cancel must raise the lookup cancel flag");
+        assert!(s.manager.get(task.id).is_none());
+        assert_eq!(path_request_count(&server, "/v.mp4"), 0);
+        assert!(std::fs::read_dir(&downloads).unwrap().next().is_none(), "no file may be written");
+    }
+
+    #[tokio::test]
+    async fn deferred_download_failure_isolation_and_retry() {
+        use std::sync::atomic::AtomicUsize;
+        let payload = b"good-video".to_vec();
+        let server = TestServer::with_files(vec![("/good.mp4".into(), payload.clone())], Behaviour::default());
+        let s = setup(AT_ONCE);
+        let flaky_attempts = Arc::new(AtomicUsize::new(0));
+        let flaky_bg = flaky_attempts.clone();
+        let good_url = server.url("/good.mp4");
+
+        s.manager.set_deferred_resolver(Arc::new(move |task, _wanted, _cancel| {
+            let flaky = flaky_bg.clone();
+            let good_url = good_url.clone();
+            Box::pin(async move {
+                match task.page_url.as_str() {
+                    "https://www.youtube.com/watch?v=private" => Err(DownloadError::VideoPrivate),
+                    "https://www.youtube.com/watch?v=flaky" => {
+                        if flaky.fetch_add(1, Ordering::SeqCst) == 0 {
+                            Err(DownloadError::CouldNotLookUp)
+                        } else {
+                            Ok(ResolvedDeferred {
+                                title: None,
+                                choice: "1080p MP4".into(),
+                                kind: Kind::Video,
+                                file_name: "Flaky.mp4".into(),
+                                source: direct_source(good_url),
+                                sound: None,
+                                thumbnail: None,
+                                subtitles: None,
+                                chapters: vec![],
+                            })
+                        }
+                    }
+                    _ => Ok(ResolvedDeferred {
+                        title: None,
+                        choice: "1080p MP4".into(),
+                        kind: Kind::Video,
+                        file_name: "Good.mp4".into(),
+                        source: direct_source(good_url),
+                        sound: None,
+                        thumbnail: None,
+                        subtitles: None,
+                        chapters: vec![],
+                    }),
+                }
+            })
+        }));
+
+        let priv_task = s.manager.add_deferred(new_deferred(
+            &s,
+            "Private",
+            "https://www.youtube.com/watch?v=private",
+            Wanted::UpTo1080,
+        ));
+        let flaky_task = s.manager.add_deferred(new_deferred(
+            &s,
+            "Flaky",
+            "https://www.youtube.com/watch?v=flaky",
+            Wanted::UpTo1080,
+        ));
+        let good_task =
+            s.manager.add_deferred(new_deferred(&s, "Good", "https://www.youtube.com/watch?v=good", Wanted::UpTo1080));
+
+        for id in [priv_task.id, flaky_task.id, good_task.id] {
+            wait_not_running(&s.manager, id).await;
+        }
+
+        let priv_done = s.manager.get(priv_task.id).unwrap();
+        assert_eq!(priv_done.state, State::Failed(DownloadError::VideoPrivate));
+        assert!(!DownloadError::VideoPrivate.retryable());
+
+        let flaky_failed = s.manager.get(flaky_task.id).unwrap();
+        assert_eq!(flaky_failed.state, State::Failed(DownloadError::CouldNotLookUp));
+        assert!(DownloadError::CouldNotLookUp.retryable());
+        assert_eq!(flaky_failed.deferred, Some(Wanted::UpTo1080));
+
+        // Sibling video succeeded despite failures.
+        assert_eq!(s.manager.get(good_task.id).unwrap().state, State::Completed);
+
+        // Try again on the retryable video succeeds.
+        s.manager.retry(flaky_task.id);
+        wait_not_running(&s.manager, flaky_task.id).await;
+        let flaky_done = s.manager.get(flaky_task.id).unwrap();
+        assert_eq!(flaky_done.state, State::Completed);
+        assert_eq!(flaky_done.deferred, None);
+        assert_eq!(std::fs::read(&flaky_done.path).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn deferred_download_persists_across_restart_and_legacy_file_loads_cleanly() {
+        let payload = b"after-restart".to_vec();
+        let server = TestServer::with_files(vec![("/restored.mp4".into(), payload.clone())], Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("downloads.json");
+        let downloads = dir.path().join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        // First run: enqueue a deferred task, pause it while looking up, and drop the manager.
+        let id = {
+            let mgr = Manager::open(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}));
+            let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (release_tx, release_rx) = watch::channel(false);
+            mgr.set_deferred_resolver(Arc::new(move |_task, _wanted, _cancel| {
+                let started_tx = started_tx.clone();
+                let mut release_rx = release_rx.clone();
+                Box::pin(async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.wait_for(|&open| open).await;
+                    Err(DownloadError::CouldNotLookUp)
+                })
+            }));
+            let task = mgr.add_deferred(NewDeferred {
+                title: "Restored".into(),
+                page_url: "https://www.youtube.com/watch?v=restored".into(),
+                wanted: Wanted::Sound,
+                folder: downloads.clone(),
+                thumbnail: None,
+            });
+            tokio::time::timeout(Duration::from_secs(5), started_rx.recv()).await.unwrap().expect("lookup started");
+            mgr.pause(task.id);
+            let _ = release_tx.send(true);
+            wait_not_running(&mgr, task.id).await;
+            task.id
+        };
+
+        // Reopen from downloads.json: task must come back Paused with deferred: Some(Wanted::Sound).
+        let reopened = Manager::open(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}));
+        let restored = reopened.get(id).unwrap();
+        assert_eq!(restored.state, State::Paused);
+        assert_eq!(restored.deferred, Some(Wanted::Sound));
+        assert_eq!(restored.page_url, "https://www.youtube.com/watch?v=restored");
+
+        let url = server.url("/restored.mp4");
+        reopened.set_deferred_resolver(Arc::new(move |_task, wanted, _cancel| {
+            let url = url.clone();
+            Box::pin(async move {
+                assert_eq!(wanted, Wanted::Sound);
+                Ok(ResolvedDeferred {
+                    title: None,
+                    choice: "Audio only · M4A".into(),
+                    kind: Kind::Audio,
+                    file_name: "Restored.m4a".into(),
+                    source: direct_source(url),
+                    sound: None,
+                    thumbnail: None,
+                    subtitles: None,
+                    chapters: vec![],
+                })
+            })
+        }));
+
+        reopened.resume(id);
+        wait_not_running(&reopened, id).await;
+        let done = reopened.get(id).unwrap();
+        assert_eq!(done.state, State::Completed);
+        assert_eq!(done.deferred, None);
+        assert_eq!(done.kind, Kind::Audio);
+        assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+
+        // Legacy downloads.json without a "deferred" field loads cleanly with deferred: None.
+        let mut raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        if let Some(arr) = raw.as_array_mut() {
+            for item in arr {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("deferred");
+                }
+            }
+        }
+        std::fs::write(&store, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+        let legacy = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+        assert_eq!(legacy.get(id).unwrap().deferred, None);
     }
 }

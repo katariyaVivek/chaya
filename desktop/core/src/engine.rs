@@ -23,6 +23,7 @@ use crate::download::error::DownloadError;
 use crate::files::{self, FoundFile, Place, Problem, Query, SiteStatus};
 use crate::links::Platform;
 use crate::media::{self, Failure, FailureKind, Media};
+use crate::playlist::{self, PlaylistListRequest, PlaylistListed};
 use crate::program::program_blocking;
 
 /// Shared cancellation signal polled by synchronous [`Engine`] subprocesses.
@@ -148,6 +149,8 @@ pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long listing an account may take. gallery-dl goes at the site's pace, and a big account takes many minutes;
 /// a pause stops it sooner (`ListRequest::stop` and `ListRequest::cancel`).
 pub const LISTING_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long flat-listing a YouTube playlist or channel may take; closing the picker stops it sooner.
+pub const PLAYLIST_LISTING_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// How long one place may take to search for files. Each request it makes gives up sooner; the slowest place seen took
 /// 17 s.
@@ -291,6 +294,27 @@ impl Engine {
                 FailureKind::Network => DownloadError::Network,
                 _ => DownloadError::CouldNotList,
             }),
+        }
+    }
+
+    /// Flat-lists a YouTube playlist or channel into `request.list` (`playlists.list_playlist`), always signed out
+    /// (never passing cookies). Stops when `request.stop` appears or `request.cancel` turns true.
+    pub fn list_playlist(&self, request: &PlaylistListRequest) -> Result<PlaylistListed, Failure> {
+        let args: Vec<OsString> = vec![
+            "playlist".into(),
+            request.url.clone().into(),
+            "--cache".into(),
+            self.cache_dir.clone().into(),
+            "--out".into(),
+            request.list.clone().into(),
+            "--stop".into(),
+            request.stop.clone().into(),
+        ];
+        match self.run_for_outcome(&args, PLAYLIST_LISTING_TIMEOUT, &request.cancel) {
+            Ok(line) => playlist::parse_summary(&line),
+            Err(RunError::Cancelled) => Ok(PlaylistListed::Stopped),
+            Err(RunError::Failed(_)) if request.cancel.load(Ordering::Acquire) => Ok(PlaylistListed::Stopped),
+            Err(RunError::Failed(failure)) => Err(failure),
         }
     }
 
@@ -1088,5 +1112,82 @@ time.sleep(30)
         assert!(h1.join().unwrap().is_err());
         assert!(h2.join().unwrap().is_err());
         assert_eq!(engine.registry.active_count(), 0);
+    }
+
+    #[test]
+    fn a_playlist_is_listed_signed_out_with_out_and_stop_paths_and_returns_summary() {
+        let Some((engine, dir)) = fake_engine(
+            r#"
+import json, sys
+args = sys.argv[1:]
+out = args[args.index("--out") + 1]
+with open(out, "w") as f:
+    f.write(json.dumps({"id": "abc12345678", "title": "First", "url": "https://www.youtube.com/watch?v=abc12345678", "args": args}) + "\n")
+print(json.dumps({"count": 1, "skipped": 2, "title": "My Playlist"}))
+"#,
+            LOOKUP_TIMEOUT,
+        ) else {
+            return;
+        };
+        let request = PlaylistListRequest {
+            url: "https://www.youtube.com/playlist?list=PLtest123".into(),
+            list: dir.path().join("playlist.jsonl"),
+            stop: dir.path().join("stop"),
+            cancel: cancel_flag(),
+        };
+        let listed = engine.list_playlist(&request).unwrap();
+        assert_eq!(listed, PlaylistListed::Whole { count: 1, skipped: 2, title: Some("My Playlist".into()) });
+        let written: Value = serde_json::from_str(fs::read_to_string(&request.list).unwrap().trim()).unwrap();
+        let expected: Vec<String> = vec![
+            "playlist".into(),
+            request.url.clone(),
+            "--cache".into(),
+            engine.cache_dir.display().to_string(),
+            "--out".into(),
+            request.list.display().to_string(),
+            "--stop".into(),
+            request.stop.display().to_string(),
+        ];
+        assert_eq!(written["args"], serde_json::json!(expected));
+        assert!(
+            !written["args"].as_array().unwrap().iter().any(|a| a.as_str() == Some("--cookies")),
+            "playlist listing must run signed out"
+        );
+    }
+
+    #[test]
+    fn a_playlist_listing_can_be_stopped_and_errors_are_reported() {
+        let Some((engine, dir)) = fake_engine(
+            r#"
+import json, sys
+args = sys.argv[1:]
+if "error-case" in args[1]:
+    print(json.dumps({"error": {"kind": "private", "detail": "private playlist"}}))
+elif "stopped-case" in args[1]:
+    print(json.dumps({"stopped": True, "count": 4, "skipped": 1, "title": "Partial"}))
+"#,
+            LOOKUP_TIMEOUT,
+        ) else {
+            return;
+        };
+        let err = engine
+            .list_playlist(&PlaylistListRequest {
+                url: "https://www.youtube.com/playlist?list=error-case".into(),
+                list: dir.path().join("err.jsonl"),
+                stop: dir.path().join("err.stop"),
+                cancel: cancel_flag(),
+            })
+            .unwrap_err();
+        assert_eq!(err.kind, FailureKind::Private);
+
+        let stopped = engine
+            .list_playlist(&PlaylistListRequest {
+                url: "https://www.youtube.com/playlist?list=stopped-case".into(),
+                list: dir.path().join("stop.jsonl"),
+                stop: dir.path().join("stop.stop"),
+                cancel: cancel_flag(),
+            })
+            .unwrap();
+        assert_eq!(stopped, PlaylistListed::Stopped);
     }
 }

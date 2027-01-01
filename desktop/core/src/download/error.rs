@@ -44,6 +44,18 @@ pub enum DownloadError {
     NothingToSave,
     /// An account that could not be listed, for no reason the engine could tell.
     CouldNotList,
+    /// A queued playlist video that is private.
+    VideoPrivate,
+    /// A queued playlist video that requires a sign-in (playlists run signed out).
+    VideoNeedsSignIn,
+    /// A queued playlist video that is unavailable or removed.
+    VideoUnavailable,
+    /// A queued playlist video that is a live broadcast.
+    LiveVideo,
+    /// A queued playlist video with no format Chaya can save at the chosen quality.
+    NoSavableFormat,
+    /// A queued playlist video that could not be looked up right now.
+    CouldNotLookUp,
 }
 
 impl DownloadError {
@@ -85,6 +97,12 @@ impl DownloadError {
             DownloadError::NoSuchAccount => "This account doesn't exist, or was removed.".into(),
             DownloadError::NothingToSave => "There was nothing to save.".into(),
             DownloadError::CouldNotList => "Chaya couldn't list this account.".into(),
+            DownloadError::VideoPrivate => "This video is private.".into(),
+            DownloadError::VideoNeedsSignIn => "YouTube requires a sign-in to watch this video.".into(),
+            DownloadError::VideoUnavailable => "This video is unavailable.".into(),
+            DownloadError::LiveVideo => "Live broadcasts can't be saved.".into(),
+            DownloadError::NoSavableFormat => "Chaya couldn't find a format it can save for this video.".into(),
+            DownloadError::CouldNotLookUp => "Chaya couldn't look up this video. Try again in a moment.".into(),
         }
     }
 
@@ -98,6 +116,11 @@ impl DownloadError {
                 | DownloadError::PrivateAccount
                 | DownloadError::NoSuchAccount
                 | DownloadError::NothingToSave
+                | DownloadError::VideoPrivate
+                | DownloadError::VideoNeedsSignIn
+                | DownloadError::VideoUnavailable
+                | DownloadError::LiveVideo
+                | DownloadError::NoSavableFormat
         )
     }
 
@@ -190,6 +213,12 @@ mod tests {
             DownloadError::NoSuchAccount,
             DownloadError::NothingToSave,
             DownloadError::CouldNotList,
+            DownloadError::VideoPrivate,
+            DownloadError::VideoNeedsSignIn,
+            DownloadError::VideoUnavailable,
+            DownloadError::LiveVideo,
+            DownloadError::NoSavableFormat,
+            DownloadError::CouldNotLookUp,
         ] {
             let message = error.message();
             assert!(message.ends_with('.') && !message.contains('—'), "{error:?}: {message}");
@@ -227,6 +256,12 @@ mod tests {
             DownloadError::NoSuchAccount,
             DownloadError::NothingToSave,
             DownloadError::CouldNotList,
+            DownloadError::VideoPrivate,
+            DownloadError::VideoNeedsSignIn,
+            DownloadError::VideoUnavailable,
+            DownloadError::LiveVideo,
+            DownloadError::NoSavableFormat,
+            DownloadError::CouldNotLookUp,
         ] {
             assert!(!error.address_expired(), "{error:?} should not trigger a pre-fetch refresh on retry");
         }
