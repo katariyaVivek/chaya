@@ -172,6 +172,9 @@ class ChayaApplication : Application() {
             listenParakeet = { folder, samples, heard, stopped ->
                 com.chaya.app.speech.Parakeet.transcribe(folder, samples, com.chaya.app.speech.Whisper.threads(), heard, stopped)
             },
+            listenTinyAsr = { folder, language, samples, heard, stopped ->
+                com.chaya.app.speech.TinyAsr.transcribe(folder, language, samples, com.chaya.app.speech.Whisper.threads(), heard, stopped)
+            },
             progress = com.chaya.app.speech.SpeechProgress(File(filesDir, "subtitles")),
             // Kept running in the background while it works, with a notification and Stop
             onBusy = { com.chaya.app.speech.SpeechService.start(this) },
@@ -179,7 +182,10 @@ class ChayaApplication : Application() {
                 val task = downloadManager.downloads.value.firstOrNull { it.id == id }
                 com.chaya.app.speech.SpeechService.finished(this, id, task?.title ?: task?.fileName ?: "Subtitles", ended)
             },
-            done = com.chaya.app.speech.Parakeet::release,
+            done = {
+                com.chaya.app.speech.Parakeet.release()
+                com.chaya.app.speech.TinyAsr.release()
+            },
             listenCloud = listen@{ speech, samples, language ->
                 // The service's own address, with the key saved for it under AI model; or the person's own service, as
                 // it is set up now

@@ -70,3 +70,5 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
     set_target_properties(chaya_whisper_fp16 PROPERTIES LINKER_LANGUAGE CXX)
     target_link_options(chaya_whisper_fp16 PRIVATE "-Wl,-z,max-page-size=16384")
 endif()
+
+include(tinyasr.cmake)

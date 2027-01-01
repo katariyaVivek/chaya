@@ -18,13 +18,14 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /** What listens: a model on the phone, or a service with the person's key (the sound is then sent to it). */
 sealed class Engine {
-    data class OnPhone(val model: SpeechModel) : Engine()
+    /** [language] is the one chosen for a model that must be told ([SpeechModel.languages]), null for the others. */
+    data class OnPhone(val model: SpeechModel, val language: String? = null) : Engine()
     data class Cloud(val speech: CloudSpeech) : Engine()
 
     /** The engine as a word, kept with a [Partial] and by the card so the choice survives the phone turning. */
     val key: String
         get() = when (this) {
-            is OnPhone -> "phone:${model.name}"
+            is OnPhone -> "phone:${model.name}${language?.let { ":$it" }.orEmpty()}"
             is Cloud -> "cloud:${speech.name}"
         }
 
@@ -35,7 +36,12 @@ sealed class Engine {
         fun of(key: String): Engine? {
             val (kind, name) = key.split(':', limit = 2).takeIf { it.size == 2 } ?: return null
             return when (kind) {
-                "phone" -> SpeechModel.entries.firstOrNull { it.name == name }?.let { OnPhone(it) }
+                "phone" -> {
+                    val language = name.substringAfter(':', "").ifEmpty { null }
+                    SpeechModel.entries.firstOrNull { it.name == name.substringBefore(':') }
+                        ?.takeIf { if (it.languages.isEmpty()) language == null else language in it.languages }
+                        ?.let { OnPhone(it, language) }
+                }
                 "cloud" -> CloudSpeech.entries.firstOrNull { it.name == name }?.let { Cloud(it) }
                 else -> null
             }
@@ -72,7 +78,7 @@ sealed class Making {
 }
 
 /**
- * *Make subtitles*: a saved video with none listened to on the phone (whisper.cpp or Parakeet) or by a service with the
+ * *Make subtitles*: a saved video with none listened to on the phone (whisper.cpp, Parakeet or TinyASR) or by a service with the
  * person's key, its words cut into short lines ([SpeechLines]) and kept as the video's subtitles, so the player, the
  * transcript, the Library's search, translation and highlights all have them. A model is fetched the first time.
  *
@@ -90,6 +96,8 @@ class SpeechJobs(
     private val listen: (File, SpeechModel, FloatArray, String?, Whisper.Listener) -> String?,
     /** Parakeet (sherpa-onnx): what it heard in a piece, with the model's folder, hearing how far in percent and asking whether to stop; or null. */
     private val listenParakeet: (File, FloatArray, (Int) -> Unit, () -> Boolean) -> Transcript? = { _, _, _, _ -> null },
+    /** TinyASR: as [listenParakeet], in the language chosen. */
+    private val listenTinyAsr: (File, String, FloatArray, (Int) -> Unit, () -> Boolean) -> Transcript? = { _, _, _, _, _ -> null },
     /** A service: what it heard in a piece (sent with the person's key), or why not. Blocking, as [listen] is. */
     private val listenCloud: (CloudSpeech, FloatArray, String?) -> CloudHeard = { _, _, _ -> CloudHeard.Failed("No service is set up.") },
     /** Keeps the lines as download [Long]'s subtitles in [String] (a language tag); whether they were kept. */
@@ -224,6 +232,7 @@ class SpeechJobs(
                         when (engine.model.engine) {
                             SpeechEngine.WHISPER -> listen(file!!, engine.model, even, language) { hearing(it) }?.let(Transcript::parse)
                             SpeechEngine.PARAKEET -> listenParakeet(file!!, even, hearing, ::stopped)
+                            SpeechEngine.TINYASR -> engine.language?.let { listenTinyAsr(file!!, it, even, hearing, ::stopped) }
                         }
                     }
                     is Engine.Cloud -> when (val said = listenCloud(engine.speech, even, language)) {

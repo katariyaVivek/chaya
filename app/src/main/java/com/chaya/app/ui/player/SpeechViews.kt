@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -26,10 +28,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.chaya.app.settings.Directions
 import com.chaya.app.speech.CloudSpeech
@@ -38,11 +42,13 @@ import com.chaya.app.speech.Making
 import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Partial
 import com.chaya.app.speech.SpeechModel
+import com.chaya.app.speech.TinyAsr
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.RadioChoiceSurface
 import com.chaya.app.ui.components.SheetHeading
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.components.politeLiveRegion
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -50,6 +56,7 @@ import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.StageAmber
+import java.text.Collator
 
 /** An engine as the card names it, and back, so the choice survives the phone turning. */
 internal fun engineKey(engine: Engine): String = engine.key
@@ -58,7 +65,7 @@ internal fun engineOf(key: String): Engine? = Engine.of(key)
 
 /** An engine's name on the card: the model's, or the service's. */
 internal fun engineName(engine: Engine): String = when (engine) {
-    is Engine.OnPhone -> engine.model.label
+    is Engine.OnPhone -> engine.model.label + engine.language?.let { " in ${languageName(it)}" }.orEmpty()
     is Engine.Cloud -> engine.speech.label
 }
 
@@ -81,7 +88,11 @@ fun MakeSubtitlesCard(
     /** The person's own service, named on the card by its host. */
     own: OwnSpeech = OwnSpeech(),
     /** The models this phone can run (Parakeet needs sherpa-onnx's library), the first chosen until another is. */
-    models: List<SpeechModel> = SpeechModel.entries,
+    models: List<SpeechModel> = SpeechModel.withoutLanguage,
+    /** TinyASR, in the language it would listen in; null where it can't run. */
+    tinyAsr: Engine.OnPhone? = null,
+    /** Another language was chosen for TinyASR: [tinyAsr] becomes the engine for it. */
+    onLanguage: (String) -> Unit = {},
     /** How far an earlier making got, stopped or ended with the app: offered to carry on from. */
     partial: Partial? = null,
     onStartOver: () -> Unit = {},
@@ -90,7 +101,22 @@ fun MakeSubtitlesCard(
 ) {
     val first = Engine.OnPhone(models.firstOrNull() ?: SpeechModel.TINY)
     var chosenKey by rememberSaveable { mutableStateOf(engineKey(first)) }
-    val chosen = engineOf(chosenKey)?.takeIf { (it as? Engine.Cloud)?.speech?.let { s -> s in clouds } ?: ((it as Engine.OnPhone).model in models) } ?: first
+    val onPhone = models.map { Engine.OnPhone(it) }.toMutableList()
+    if (tinyAsr != null) onPhone.add(minOf(1, onPhone.size), tinyAsr) // after Parakeet, the most accurate
+    val options = onPhone + clouds.map { Engine.Cloud(it) }
+    val chosen = engineOf(chosenKey)?.takeIf { it in options } ?: first
+    var choosingLanguage by rememberSaveable { mutableStateOf(false) }
+    if (choosingLanguage && tinyAsr != null) {
+        SpokenLanguageSheet(
+            chosen = tinyAsr.language.orEmpty(),
+            onChoose = { language ->
+                choosingLanguage = false
+                TinyAsr.engineFor(language)?.let { chosenKey = engineKey(it) }
+                onLanguage(language)
+            },
+            onDismiss = { choosingLanguage = false },
+        )
+    }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = NightContainer,
@@ -197,7 +223,6 @@ fun MakeSubtitlesCard(
                         }
                         return@Column
                     }
-                    val options = models.map { Engine.OnPhone(it) } + clouds.map { Engine.Cloud(it) }
                     // Wrapped, not scrolled: a second choice cut off at the screen's edge read as one choice
                     FlowRow(
                         modifier = Modifier.selectableGroup(),
@@ -233,13 +258,16 @@ fun MakeSubtitlesCard(
                             color = NightMuted,
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        is Engine.OnPhone -> if (clouds.isEmpty()) Column {
-                            Text(
-                                "Save a Groq, OpenAI or Gemini key under ${Directions.AI_MODEL} to have them listen instead: far more accurate, in seconds, for a few cents.",
-                                color = NightMuted,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            TextButton(onClick = onSetUp) { Text("Set up AI model", color = NightInk) }
+                        is Engine.OnPhone -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            pick.language?.let { SpokenLanguageRow(it, onClick = { choosingLanguage = true }) }
+                            if (clouds.isEmpty()) Column {
+                                Text(
+                                    "Save a Groq, OpenAI or Gemini key under ${Directions.AI_MODEL} to have them listen instead: far more accurate, in seconds, for a few cents.",
+                                    color = NightMuted,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                TextButton(onClick = onSetUp) { Text("Set up AI model", color = NightInk) }
+                            }
                         }
                     }
                     Surface(onClick = { onMake(chosen) }, shape = CircleShape, color = NightInk) {
@@ -253,6 +281,54 @@ fun MakeSubtitlesCard(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/** The language TinyASR listens in, and the way to another: it hears only the one chosen. */
+@Composable
+private fun SpokenLanguageRow(language: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = NightGround,
+        border = BorderStroke(1.dp, NightOutlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.defaultMinSize(minHeight = MinTouchTarget).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Spoken language", color = NightMuted, style = MaterialTheme.typography.bodySmall)
+                Text(languageName(language), color = NightInk, style = MaterialTheme.typography.titleSmall)
+            }
+            Icon(ChayaIcons.ChevronRight, contentDescription = null, tint = NightMuted)
+        }
+    }
+}
+
+/** *Spoken language*: every language TinyASR hears, by name, the one chosen first. */
+@Composable
+internal fun SpokenLanguageSheet(chosen: String, onChoose: (String) -> Unit, onDismiss: () -> Unit) {
+    val languages = remember(chosen) {
+        val byName = Collator.getInstance()
+        TinyAsr.languages.sortedWith(compareBy<String> { it != chosen }.thenBy(byName) { languageName(it) })
+    }
+    PlayerSheet(onDismiss = onDismiss, heading = "Spoken language", spacing = 0.dp) {
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            languages.forEach { language ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = MinTouchTarget)
+                        .selectable(selected = language == chosen, role = Role.RadioButton) { onChoose(language) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(languageName(language), color = NightInk, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    if (language == chosen) Icon(ChayaIcons.Check, contentDescription = null, tint = StageAmber)
                 }
             }
         }
@@ -308,7 +384,7 @@ fun SpeechModelsDialog(fetched: List<SpeechModel>, onDelete: (SpeechModel) -> Un
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                "${model.note} · ${model.megabytes}",
+                                "${if (model.languages.isEmpty()) model.note else model.languages.joinToString(", ") { languageName(it) }} · ${model.megabytes}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

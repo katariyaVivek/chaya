@@ -153,9 +153,17 @@ These are deliberate scope decisions, not open bugs.
   (`requests`, `urllib3` and the rest) and Chaya's own code change only with a new APK, so a release
   that needs a newer library than the APK carries, or another Python, is skipped until then.
 - **Parakeet for every language.** *Make subtitles* on the phone with Parakeet hears English, Russian, Ukrainian and
-  22 more European languages only; for others (Hindi, Chinese, Japanese, Arabic…) choose Tiny or Base, or a service
-  with your key. Parakeet is a 671 MB download, needs about 1 GB of free memory while it listens, and adds about
+  22 more European languages only; for others (Hindi, Chinese, Japanese, Arabic…) choose TinyASR, Tiny or Base, or a
+  service with your key. Parakeet is a 671 MB download, needs about 1 GB of free memory while it listens, and adds about
   20 MB to the app (sherpa-onnx's ONNX Runtime).
+- **TinyASR guessing the language, or hearing two at once.** It listens in the one language you choose on the card, so
+  it is not used for subtitles made by themselves after a download, where nobody has chosen one. English words in
+  Hindi are heard, in English letters; other mixtures are untried. A stretch of speech it says nothing of is heard a
+  second time, which finds most of what was missed, not all. It is a 32 to 42 MB download for each few languages.
+  Chaya's tests listened to ten short read sentences in each of 68 of its 78 languages, and to longer talks only in
+  Hindi and English; Chinese in Traditional characters, Serbian in Latin letters, Uzbek in Cyrillic, Sinhala,
+  Albanian, Turkmen, Tatar, Bashkir, Nynorsk and Kurmanji were not listened to. Only Standard Arabic is
+  offered, not its dialects.
 - **Gemini Transcribe and your own service, untried with a real key in tests.** On both apps, Chaya's tests check
   what is sent to Gemini Transcribe and read back answers in the form Google documents, against a local server; no
   test reaches Google. Your own service must answer OpenAI's `/audio/transcriptions` with `verbose_json`; one that gives only text,
@@ -167,7 +175,7 @@ These are deliberate scope decisions, not open bugs.
 - **Subtitles as good as Windows' (the phone).** A video saved from a link keeps the site's own subtitles in the
   language spoken, when the site has them. One without can have them made on the phone with whisper.cpp's Tiny or
   Base model (a phone's memory and battery, which mishear more than Windows' larger ones), with Parakeet
-  (`SpeechModel.PARAKEET`, 25 European languages only), or through a configured cloud speech service (Groq,
+  (`SpeechModel.PARAKEET`, 25 European languages only), with TinyASR in a language you choose, or through a configured cloud speech service (Groq,
   OpenAI, Gemini Transcribe, or your own); a long video is listened to five minutes at a time, so a word said
   across the cut can be lost. A stream kept only in the cache is saved as an MP4 first. The phone keeps one
   language of subtitles per video; translations sit beside them.

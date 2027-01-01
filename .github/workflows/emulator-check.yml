@@ -54,6 +54,10 @@ jobs:
           gradle-version: '8.14.3'
           cache-read-only: false
 
+      # TinyASR, for Make subtitles, is Rust (app/src/main/cpp/tinyasr.cmake); GitHub's runners have Rust itself.
+      - name: Add Rust's Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
       - name: Build the ${{ matrix.build }} APK
         run: gradle assemble${{ matrix.build == 'release' && 'Release' || 'Debug' }} --stacktrace
 

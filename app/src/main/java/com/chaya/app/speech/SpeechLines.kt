@@ -89,7 +89,7 @@ object SpeechLines {
     /** The subtitle lines for what whisper.cpp heard. */
     fun lines(transcript: Transcript): List<SubtitleLine> {
         val spoken = transcript.segments.filter { it.text.isNotEmpty() && !Transcript.isMarker(it.text) }
-        val words = Words.of(transcript.language)
+        val words = Words.of(transcript.language.substringBefore('-'))
         // whisper.cpp's segments end where its window of sound does as often as where a sentence does, so its words
         // are taken as one stream.
         val all = if (words.unspaced) {

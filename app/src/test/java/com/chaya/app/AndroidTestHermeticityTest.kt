@@ -8,7 +8,8 @@ import org.junit.Test
  * Keeps default on-device tests (`app/src/androidTest`) hermetic:
  * - No non-`@LiveNetwork` test may silently skip via `Assume.assumeNoException`.
  * - No non-`@LiveNetwork` test may contain hardcoded external `http://` or `https://` URLs.
- * - Speech on-device tests must clean up their model and JFK sample files in `@After` and release Parakeet in `finally`.
+ * - Speech on-device tests must clean up their model and sample files in `@After`, and release Parakeet in `finally` and
+ *   TinyASR in `@After`.
  */
 class AndroidTestHermeticityTest {
 
@@ -125,20 +126,30 @@ class AndroidTestHermeticityTest {
         val parakeet = File("src/androidTest/java/com/chaya/app/speech/ParakeetOnDeviceTest.kt").readText()
         val whisper = File("src/androidTest/java/com/chaya/app/speech/WhisperOnDeviceTest.kt").readText()
 
-        for ((name, source) in listOf("ParakeetOnDeviceTest" to parakeet, "WhisperOnDeviceTest" to whisper)) {
+        val tinyAsr = File("src/androidTest/java/com/chaya/app/speech/TinyAsrOnDeviceTest.kt").readText()
+
+        for ((name, source, sample) in listOf(
+            Triple("ParakeetOnDeviceTest", parakeet, "jfk.m4a"),
+            Triple("WhisperOnDeviceTest", whisper, "jfk.m4a"),
+            Triple("TinyAsrOnDeviceTest", tinyAsr, "hindi.m4a"),
+        )) {
             assertTrue("$name must declare @After cleanup", "@After" in source)
             assertTrue(
                 "$name @After must delete context.filesDir/speech",
                 """File(context.filesDir, "speech").deleteRecursively()""" in source,
             )
             assertTrue(
-                "$name @After must delete context.cacheDir/jfk.m4a",
-                """File(context.cacheDir, "jfk.m4a").delete()""" in source,
+                "$name @After must delete context.cacheDir/$sample",
+                """File(context.cacheDir, "$sample").delete()""" in source,
             )
         }
         assertTrue(
             "ParakeetOnDeviceTest must release Parakeet in a finally block",
             Regex("""finally\s*\{\s*Parakeet\.release\(\)\s*\}""").containsMatchIn(parakeet),
+        )
+        assertTrue(
+            "TinyAsrOnDeviceTest must release TinyASR in @After",
+            Regex("""@After\s+fun tearDown\(\)\s*\{\s*TinyAsr\.release\(\)""").containsMatchIn(tinyAsr),
         )
     }
 }
