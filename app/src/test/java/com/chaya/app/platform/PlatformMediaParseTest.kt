@@ -335,6 +335,35 @@ class PlatformMediaParseTest {
     }
 
     @Test
+    fun `format preference is parsed and unplayable tracks are detected`() {
+        val media = PlatformMedia.parse(
+            """{"media": {"title": "T", "formats": [
+              {"format_id": "b2", "url": "https://cdn.example/b2.mp4", "vcodec": "bytevc2",
+               "format_note": "UNPLAYABLE", "preference": -100},
+              {"format_id": "b2-sub", "url": "https://cdn.example/b2s.mp4", "vcodec": "ByteVC2.0.1",
+               "preference": -100},
+              {"format_id": "note-only", "url": "https://cdn.example/no.mp4", "vcodec": "avc1.64001f",
+               "format_note": "720p, unplayable", "preference": 0},
+              {"format_id": "b1", "url": "https://cdn.example/b1.mp4", "vcodec": "bytevc1",
+               "format_note": "720p", "preference": -2},
+              {"format_id": "unset", "url": "https://cdn.example/u.mp4", "vcodec": "avc1.64001f",
+               "preference": null}
+            ]}}""",
+        )
+
+        assertEquals(-100, media.formats[0].preference)
+        assertTrue(media.formats[0].isUnplayable)
+        assertEquals(-100, media.formats[1].preference)
+        assertTrue(media.formats[1].isUnplayable)
+        assertEquals(0, media.formats[2].preference)
+        assertTrue(media.formats[2].isUnplayable)
+        assertEquals(-2, media.formats[3].preference)
+        assertFalse("bytevc1 is playable", media.formats[3].isUnplayable)
+        assertNull(media.formats[4].preference)
+        assertFalse(media.formats[4].isUnplayable)
+    }
+
+    @Test
     fun `shared media parity fixture matches`() {
         val fixture = SharedFixtures.load("media-parity.json")
         val cases = fixture.objList("cases")

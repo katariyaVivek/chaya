@@ -58,26 +58,30 @@ fn desc<T: PartialOrd>(a: T, b: T) -> Ordering {
     b.partial_cmp(&a).unwrap_or(Ordering::Equal)
 }
 
-/// Prefers MP4 (plays everywhere), then SDR, then the higher bitrate.
+/// Prefers higher yt-dlp preference, then MP4 (plays everywhere), then SDR, then the higher bitrate.
 fn by_preference(a: &Format, b: &Format) -> Ordering {
-    desc(is_ext(a, "mp4"), is_ext(b, "mp4"))
+    desc(a.preference.unwrap_or(0), b.preference.unwrap_or(0))
+        .then(desc(is_ext(a, "mp4"), is_ext(b, "mp4")))
         .then(desc(a.is_standard_range(), b.is_standard_range()))
         .then(desc(a.bitrate_kbps.unwrap_or(0.0), b.bitrate_kbps.unwrap_or(0.0)))
 }
 
-/// For picture-only tracks joined to sound: MP4, then H.264, then SDR, then bitrate.
+/// For picture-only tracks joined to sound: yt-dlp preference, then MP4, then H.264, then SDR, then bitrate.
 fn by_merge_compatibility(a: &Format, b: &Format) -> Ordering {
-    desc(is_ext(a, "mp4"), is_ext(b, "mp4"))
+    desc(a.preference.unwrap_or(0), b.preference.unwrap_or(0))
+        .then(desc(is_ext(a, "mp4"), is_ext(b, "mp4")))
         .then(desc(is_h264(a), is_h264(b)))
         .then(desc(a.is_standard_range(), b.is_standard_range()))
         .then(desc(a.bitrate_kbps.unwrap_or(0.0), b.bitrate_kbps.unwrap_or(0.0)))
 }
 
-/// The original language (never a dub), then the plain track over the loudness-compressed one, then
-/// AAC-compatible MP4/M4A sound (preferring M4A, which joins to MP4 without re-encoding), then the higher bitrate.
+/// Higher yt-dlp preference, then the original language (never a dub), then the plain track over the
+/// loudness-compressed one, then AAC-compatible MP4/M4A sound (preferring M4A, which joins to MP4 without
+/// re-encoding), then the higher bitrate.
 fn by_audio_preference(a: &Format, b: &Format) -> Ordering {
     let rate = |f: &Format| f.audio_bitrate_kbps.or(f.bitrate_kbps).unwrap_or(0.0);
-    desc(a.language_preference.unwrap_or(0), b.language_preference.unwrap_or(0))
+    desc(a.preference.unwrap_or(0), b.preference.unwrap_or(0))
+        .then(desc(a.language_preference.unwrap_or(0), b.language_preference.unwrap_or(0)))
         .then(desc(!a.is_loudness_compressed(), !b.is_loudness_compressed()))
         .then(desc(sound_fits_mp4(a), sound_fits_mp4(b)))
         .then(desc(sound_fits_mp4(a) && is_ext(a, "m4a"), sound_fits_mp4(b) && is_ext(b, "m4a")))
@@ -152,9 +156,11 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
     if media.is_live {
         return Vec::new();
     }
-    let has_any_audio = media.formats.iter().any(|f| f.has_audio());
-    let audio_only: Vec<&Format> = media.formats.iter().filter(|f| f.is_audio_only() && f.is_direct_file()).collect();
-    let audio_streams = || media.formats.iter().filter(|f| f.is_audio_only() && f.is_savable_stream());
+    let playable: Vec<&Format> = media.formats.iter().filter(|f| !f.is_unplayable()).collect();
+    let has_any_audio = playable.iter().any(|f| f.has_audio());
+    let audio_only: Vec<&Format> =
+        playable.iter().copied().filter(|f| f.is_audio_only() && f.is_direct_file()).collect();
+    let audio_streams = || playable.iter().copied().filter(|f| f.is_audio_only() && f.is_savable_stream());
     let best_audio =
         best(audio_only.iter().copied(), by_audio_preference).or_else(|| best(audio_streams(), by_audio_preference));
     // AAC sound first, since every player handles it in an MP4. Windows joins with ffmpeg (`-c copy`), whose MP4
@@ -172,7 +178,7 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
         .or_else(|| best(audio_streams().filter(|f| sound_fits_webm(f)), by_audio_preference));
 
     let mut by_quality: BTreeMap<i64, Vec<&Format>> = BTreeMap::new();
-    for format in media.formats.iter().filter(|f| f.has_video() && !f.is_audio_only()) {
+    for format in playable.iter().copied().filter(|f| f.has_video() && !f.is_audio_only()) {
         if let Some(quality) = format.quality() {
             by_quality.entry(quality).or_default().push(format);
         }
@@ -189,14 +195,14 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
         // A bare link to a video file or unsized stream has no picture size to name a quality by. Prefer a complete
         // direct file (or a silent direct video when the lookup has no sound at all), then a savable stream with
         // audio, and keep an unsavable stream with audio as a last resort so lookup can report `more_later`.
-        let unsized_files = media.formats.iter().filter(|f| {
+        let unsized_files = playable.iter().copied().filter(|f| {
             let direct_video = f.is_complete_file() || (!has_any_audio && f.is_direct_file() && f.has_video());
             direct_video && f.quality().is_none() && !f.is_audio_only()
         });
         let unsized_streams = || {
-            media
-                .formats
+            playable
                 .iter()
+                .copied()
                 .filter(|f| !f.is_direct_file() && f.has_audio() && f.quality().is_none() && !f.is_audio_only())
         };
         let fallback = best(unsized_files, by_preference)
@@ -1190,6 +1196,144 @@ mod tests {
         assert!(choices(&silent_manifests, ALWAYS).is_empty());
         assert_eq!(
             crate::lookup::Lookup::from_media(&silent_manifests, ALWAYS, true),
+            crate::lookup::Lookup::failed(crate::media::FailureKind::NoFormat)
+        );
+    }
+
+    #[test]
+    fn tiktok_clean_h264_beats_higher_bitrate_bytevc2_and_watermarked_copies() {
+        let m = parse(
+            r#"{"media": {"title": "TikTok clip", "formats": [
+                {"format_id": "bytevc2_720p_1800", "url": "https://cdn.example/b2.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 720, "height": 1280, "vcodec": "bytevc2", "acodec": "mp4a.40.2",
+                 "tbr": 1800.0, "format_note": "UNPLAYABLE", "preference": -100},
+                {"format_id": "download", "url": "https://cdn.example/wm.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 2200.0, "format_note": "watermarked", "preference": -2},
+                {"format_id": "h264_720p_1200", "url": "https://cdn.example/clean.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 1200.0, "preference": -1}
+            ]}}"#,
+        )
+        .unwrap();
+
+        let c = choices(&m, NEVER);
+        assert_eq!(labels(&c), ["720p"]);
+        assert_eq!(ids(&c), ["h264_720p_1200"]);
+    }
+
+    #[test]
+    fn higher_resolution_bytevc2_tier_is_excluded_before_grouping() {
+        let m = parse(
+            r#"{"media": {"title": "TikTok HD", "formats": [
+                {"format_id": "bytevc2_1080p", "url": "https://cdn.example/b2-1080.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 1080, "height": 1920, "vcodec": "bytevc2.0.1", "acodec": "mp4a.40.2",
+                 "tbr": 3500.0, "format_note": "UNPLAYABLE", "preference": -100},
+                {"format_id": "unplayable_1440p", "url": "https://cdn.example/u-1440.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 1440, "height": 2560, "vcodec": "avc1.640028", "acodec": "mp4a.40.2",
+                 "tbr": 5000.0, "format_note": "1440p, unplayable"},
+                {"format_id": "h264_720p", "url": "https://cdn.example/clean-720.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 1200.0}
+            ]}}"#,
+        )
+        .unwrap();
+
+        let c = choices(&m, ALWAYS);
+        assert_eq!(labels(&c), ["720p"]);
+        assert_eq!(ids(&c), ["h264_720p"]);
+    }
+
+    #[test]
+    fn youtube_clean_tracks_beat_higher_bitrate_damaged_tracks_across_direct_merged_unsized_and_audio() {
+        // Direct video
+        let direct = parse(
+            r#"{"media": {"title": "YT direct", "formats": [
+                {"format_id": "damaged-720", "url": "https://cdn.example/d720.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 1280, "height": 720, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 3000.0, "format_note": "720p, DAMAGED", "preference": -10},
+                {"format_id": "clean-720", "url": "https://cdn.example/c720.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 1280, "height": 720, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 1000.0, "format_note": "720p"}
+            ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(ids(&choices(&direct, NEVER)), ["clean-720"]);
+
+        // Merged picture + audio, and audio-only
+        let merged = parse(
+            r#"{"media": {"title": "YT merged", "formats": [
+                {"format_id": "137-damaged", "url": "https://cdn.example/v-bad.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 1920, "height": 1080, "vcodec": "avc1.640028", "acodec": "none",
+                 "tbr": 5000.0, "format_note": "1080p, DAMAGED", "preference": -10},
+                {"format_id": "137-clean", "url": "https://cdn.example/v-ok.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 1920, "height": 1080, "vcodec": "avc1.640028", "acodec": "none",
+                 "tbr": 2000.0, "format_note": "1080p", "preference": 0},
+                {"format_id": "140-damaged", "url": "https://cdn.example/a-bad.m4a", "ext": "m4a",
+                 "protocol": "https", "vcodec": "none", "acodec": "mp4a.40.2",
+                 "abr": 256.0, "format_note": "medium, DAMAGED", "preference": -10},
+                {"format_id": "140-clean", "url": "https://cdn.example/a-ok.m4a", "ext": "m4a",
+                 "protocol": "https", "vcodec": "none", "acodec": "mp4a.40.2",
+                 "abr": 128.0, "format_note": "medium"}
+            ]}}"#,
+        )
+        .unwrap();
+        let merged_choices = choices(&merged, ALWAYS);
+        assert_eq!(labels(&merged_choices), ["1080p", "Audio only"]);
+        assert_eq!(merged_choices[0].file.id, "137-clean");
+        assert_eq!(merged_choices[0].audio_to_merge.as_ref().unwrap().id, "140-clean");
+        assert_eq!(merged_choices[1].file.id, "140-clean");
+
+        // Unsized video fallback
+        let unsized_media = parse(
+            r#"{"media": {"title": "YT unsized", "formats": [
+                {"format_id": "u-damaged", "url": "https://cdn.example/u-bad.mp4", "ext": "mp4",
+                 "protocol": "https", "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 2500.0, "format_note": "DAMAGED", "preference": -10},
+                {"format_id": "u-clean", "url": "https://cdn.example/u-ok.mp4", "ext": "mp4",
+                 "protocol": "https", "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 800.0}
+            ]}}"#,
+        )
+        .unwrap();
+        let unsized_choices = choices(&unsized_media, NEVER);
+        assert_eq!(labels(&unsized_choices), ["Video"]);
+        assert_eq!(ids(&unsized_choices), ["u-clean"]);
+    }
+
+    #[test]
+    fn watermarked_and_damaged_formats_remain_available_as_fallback_while_all_unplayable_yields_no_format() {
+        let only_watermarked = parse(
+            r#"{"media": {"title": "Watermarked only", "formats": [
+                {"format_id": "download", "url": "https://cdn.example/wm.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                 "tbr": 2200.0, "format_note": "watermarked", "preference": -2}
+            ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(ids(&choices(&only_watermarked, NEVER)), ["download"]);
+
+        let only_damaged = parse(
+            r#"{"media": {"title": "Damaged only", "formats": [
+                {"format_id": "18-damaged", "url": "https://cdn.example/d.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 640, "height": 360, "vcodec": "avc1.42001E", "acodec": "mp4a.40.2",
+                 "format_note": "360p, DAMAGED", "preference": -10}
+            ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(ids(&choices(&only_damaged, NEVER)), ["18-damaged"]);
+
+        let only_unplayable = parse(
+            r#"{"media": {"title": "Unplayable only", "formats": [
+                {"format_id": "bytevc2_720p", "url": "https://cdn.example/b2.mp4", "ext": "mp4",
+                 "protocol": "https", "width": 720, "height": 1280, "vcodec": "bytevc2", "acodec": "mp4a.40.2",
+                 "format_note": "UNPLAYABLE", "preference": -100}
+            ]}}"#,
+        )
+        .unwrap();
+        assert!(choices(&only_unplayable, ALWAYS).is_empty());
+        assert_eq!(
+            crate::lookup::Lookup::from_media(&only_unplayable, ALWAYS, true),
             crate::lookup::Lookup::failed(crate::media::FailureKind::NoFormat)
         );
     }

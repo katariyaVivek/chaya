@@ -391,6 +391,9 @@ def _configure(cache_dir, cookie_file):
     gdl_config.clear()
     gdl_config.set(('extractor',), 'timeout', 20)
     gdl_config.set(('extractor',), 'retries', 2)
+    # Abort HTTP 429 immediately rather than sleeping inside posts.LOCK or past the lookup timeout.
+    gdl_config.set(('extractor',), 'sleep-429', 0)
+    gdl_config.set(('extractor', 'twitter'), 'ratelimit', 'abort')
     # Plain MP4 addresses rather than DASH manifests, which gallery-dl would need yt-dlp to join.
     gdl_config.set(('extractor', 'instagram'), 'videos', 'merged')
     gdl_config.set(('cache',), 'file', os.path.join(cache_dir, 'gallery-dl.sqlite3'))

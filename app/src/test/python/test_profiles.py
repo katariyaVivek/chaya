@@ -311,3 +311,278 @@ def test_x_quote_mention_without_screen_name_or_name_does_not_raise_key_error():
 
     assert transformed['mentions'] == [{'id': 42, 'name': None, 'nick': None}]
 
+
+def _http_response(status_code, reason, url, body=b'{}', headers=None):
+    import requests
+
+    response = requests.Response()
+    response.status_code = status_code
+    response.reason = reason
+    response.url = url
+    response._content = body
+    if headers:
+        response.headers.update(headers)
+    return response
+
+
+@pytest.mark.parametrize('cookie_file', ['cookies.txt', None])
+def test_x_profile_429_aborts_without_sleeping(tmp_path, monkeypatch, cookie_file):
+    import time
+
+    sleeps = []
+    requests_made = []
+    out, stop = tmp_path / 'list.jsonl', tmp_path / 'stop'
+
+    def fail_sleep(seconds):
+        sleeps.append(seconds)
+        raise AssertionError(f'unexpected sleep({seconds})')
+
+    def mock_find(url):
+        found = gdl_extractor.find(url)
+        assert found is not None and found.category == 'twitter'
+        found.initialize()
+        found.api._authenticate_guest = lambda: None
+        found.api._transaction_id = lambda req_url, method: None
+        found.api._user_id = lambda handle: '1'
+
+        def fake_request(method, req_url, **kwargs):
+            requests_made.append((method, req_url))
+            return _http_response(
+                429,
+                'Too Many Requests',
+                req_url,
+                body=b'{"errors":[{"message":"Rate limit exceeded"}]}',
+                headers={'x-rate-limit-remaining': '0', 'x-rate-limit-reset': '9999999999'},
+            )
+
+        monkeypatch.setattr(found.session, 'request', fake_request)
+        return found
+
+    monkeypatch.setattr(time, 'sleep', fail_sleep)
+
+    result = json.loads(profiles.list_profile(
+        'twitter', 'someone', str(tmp_path), cookie_file, str(out), str(stop), find=mock_find,
+    ))
+
+    assert result['error']['kind'] == 'rate_limited'
+    assert not out.exists()
+    assert len(requests_made) == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize('cookie_file', ['cookies.txt', None])
+def test_instagram_profile_429_aborts_without_sleeping(tmp_path, monkeypatch, cookie_file):
+    import time
+    from gallery_dl.extractor import common as gdl_common
+
+    sleeps = []
+    requests_made = []
+    out, stop = tmp_path / 'list.jsonl', tmp_path / 'stop'
+
+    def fail_sleep(seconds):
+        sleeps.append(seconds)
+        raise AssertionError(f'unexpected sleep({seconds})')
+
+    def mock_find(url):
+        found = gdl_extractor.find(url)
+        assert found is not None and found.category == 'instagram'
+        found.initialize()
+        found.api.user = lambda handle: {'id': '1', 'username': handle}
+
+        def fake_request(method, req_url, **kwargs):
+            requests_made.append((method, req_url))
+            return _http_response(429, 'Too Many Requests', req_url)
+
+        monkeypatch.setattr(found.session, 'request', fake_request)
+        return found
+
+    monkeypatch.setattr(gdl_common.Extractor, 'request_timestamp', 0.0)
+    monkeypatch.setattr(time, 'sleep', fail_sleep)
+
+    result = json.loads(profiles.list_profile(
+        'instagram', 'someone', str(tmp_path), cookie_file, str(out), str(stop), find=mock_find,
+    ))
+
+    assert result['error']['kind'] == 'rate_limited'
+    assert not out.exists()
+    assert len(requests_made) == 1
+    assert sleeps == []
+
+
+def test_x_profile_429_part_way_ends_as_rate_limited_with_no_finished_list(tmp_path, monkeypatch):
+    import time
+
+    sleeps = []
+    requests_made = []
+    out, stop = tmp_path / 'list.jsonl', tmp_path / 'stop'
+
+    def fail_sleep(seconds):
+        sleeps.append(seconds)
+        raise AssertionError(f'unexpected sleep({seconds})')
+
+    photo_tweet = _stub_x_tweet('100')
+    photo_tweet['legacy']['extended_entities'] = {
+        'media': [
+            {
+                'id_str': '500',
+                'type': 'photo',
+                'media_url_https': 'https://pbs.twimg.com/media/abc.jpg',
+                'original_info': {'width': 800, 'height': 600},
+            },
+        ],
+    }
+    page_1 = {
+        'data': {
+            'user': {
+                'result': {
+                    'timeline': {
+                        'timeline': {
+                            'instructions': [
+                                {
+                                    'type': 'TimelineAddEntries',
+                                    'entries': [
+                                        {
+                                            'entryId': 'tweet-100',
+                                            'sortIndex': '100',
+                                            'content': {
+                                                'itemContent': {
+                                                    'tweet_results': {'result': photo_tweet},
+                                                },
+                                            },
+                                        },
+                                        {
+                                            'entryId': 'cursor-bottom-1',
+                                            'content': {'value': 'cursor-page-2'},
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                },
+            },
+        },
+    }
+
+    def mock_find(url):
+        found = gdl_extractor.find(url)
+        assert found is not None and found.category == 'twitter'
+        found.initialize()
+        found.api._authenticate_guest = lambda: None
+        found.api._transaction_id = lambda req_url, method: None
+        found.api._user_id = lambda handle: '1'
+
+        def fake_request(method, req_url, **kwargs):
+            requests_made.append((method, req_url))
+            if len(requests_made) == 1:
+                return _http_response(
+                    200,
+                    'OK',
+                    req_url,
+                    body=json.dumps(page_1).encode('utf-8'),
+                    headers={'x-rate-limit-remaining': '10'},
+                )
+            return _http_response(
+                429,
+                'Too Many Requests',
+                req_url,
+                body=b'{"errors":[{"message":"Rate limit exceeded"}]}',
+                headers={'x-rate-limit-remaining': '0', 'x-rate-limit-reset': '9999999999'},
+            )
+
+        monkeypatch.setattr(found.session, 'request', fake_request)
+        return found
+
+    monkeypatch.setattr(time, 'sleep', fail_sleep)
+
+    result = json.loads(profiles.list_profile(
+        'twitter', 'someone', str(tmp_path), 'cookies.txt', str(out), str(stop), find=mock_find,
+    ))
+
+    assert result['error']['kind'] == 'rate_limited'
+    assert not out.exists()
+    assert len((tmp_path / 'list.jsonl.partial').read_text().splitlines()) == 1
+    assert len(requests_made) == 2
+    assert sleeps == []
+
+
+def test_instagram_profile_429_part_way_ends_as_rate_limited_with_no_finished_list(tmp_path, monkeypatch):
+    import time
+    from gallery_dl.extractor import common as gdl_common
+
+    sleeps = []
+    requests_made = []
+    out, stop = tmp_path / 'list.jsonl', tmp_path / 'stop'
+
+    def fail_sleep(seconds):
+        sleeps.append(seconds)
+        raise AssertionError(f'unexpected sleep({seconds})')
+
+    page_1 = {
+        'data': {
+            'xdt_api__v1__feed__user_timeline_graphql_connection': {
+                'edges': [
+                    {
+                        'node': {
+                            'id': '12345_1',
+                            'pk': '12345',
+                            'code': 'Cabc123',
+                            'taken_at': 1714564800,
+                            'media_type': 1,
+                            'original_width': 1080,
+                            'original_height': 1350,
+                            'image_versions2': {
+                                'candidates': [
+                                    {
+                                        'url': 'https://scontent.cdninstagram.com/one.jpg',
+                                        'width': 1080,
+                                        'height': 1350,
+                                    },
+                                ],
+                            },
+                            'user': {'id': '1', 'username': 'someone'},
+                            'caption': {'text': 'hello'},
+                        },
+                    },
+                ],
+                'page_info': {
+                    'has_next_page': True,
+                    'end_cursor': 'cursor-page-2',
+                },
+            },
+        },
+    }
+
+    def mock_find(url):
+        found = gdl_extractor.find(url)
+        assert found is not None and found.category == 'instagram'
+        found.request_interval = 0.0
+        found.initialize()
+        found.api.user = lambda handle: {'id': '1', 'username': handle}
+        found.api._prepare_graphql = (
+            lambda opname, variables, fieldname, path='': ({}, {'doc_id': '1', 'variables': json.dumps(variables)})
+        )
+
+        def fake_request(method, req_url, **kwargs):
+            requests_made.append((method, req_url))
+            if len(requests_made) == 1:
+                return _http_response(200, 'OK', req_url, body=json.dumps(page_1).encode('utf-8'))
+            return _http_response(429, 'Too Many Requests', req_url)
+
+        monkeypatch.setattr(found.session, 'request', fake_request)
+        return found
+
+    monkeypatch.setattr(gdl_common.Extractor, 'request_timestamp', 0.0)
+    monkeypatch.setattr(time, 'sleep', fail_sleep)
+
+    result = json.loads(profiles.list_profile(
+        'instagram', 'someone', str(tmp_path), 'cookies.txt', str(out), str(stop), find=mock_find,
+    ))
+
+    assert result['error']['kind'] == 'rate_limited'
+    assert not out.exists()
+    assert len((tmp_path / 'list.jsonl.partial').read_text().splitlines()) == 1
+    assert len(requests_made) == 2
+    assert sleeps == []
+
+
