@@ -412,6 +412,7 @@ def test_a_single_video_page_listed_is_found_itself(web, monkeypatch):
     address = 'https://vimeo.com/76979871'
     known = {'title': 'The new player', 'webpage_url': address, 'url': 'https://cdn.example/x.mp4'}
     monkeypatch.setattr('yt_dlp.YoutubeDL', type('Fake', (), {
+        'build_request_director': lambda self, handlers: None,
         '__init__': lambda self, options: None, '__enter__': lambda self: self, '__exit__': lambda self, *args: None,
         'extract_info': lambda self, asked, download: known}))
     assert [result['url'] for result in found(web, 'new player', site=address)] == [address]

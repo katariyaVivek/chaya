@@ -459,6 +459,9 @@ def fake_yt_dlp(monkeypatch, answers):
         def __init__(self, options):
             assert options['extract_flat'] is True
 
+        def build_request_director(self, handlers):
+            assert [handler.RH_KEY for handler in handlers] == ['ChayaPublic']
+
         def __enter__(self):
             return self
 

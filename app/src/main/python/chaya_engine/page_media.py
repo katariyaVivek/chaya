@@ -46,8 +46,7 @@ class _PublicRH(_requests.RequestsRH):
 def reader(options):
     """A yt-dlp that asks only servers on the internet."""
     ydl = yt_dlp.YoutubeDL(options)
-    if hasattr(ydl, 'build_request_director'):
-        ydl.__dict__['_request_director'] = ydl.build_request_director([_PublicRH])
+    ydl.__dict__['_request_director'] = ydl.build_request_director([_PublicRH])
     return ydl
 
 
