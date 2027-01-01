@@ -12,6 +12,7 @@ mod fix;
 mod highlights;
 mod own;
 mod pipeline;
+mod playlist;
 mod search;
 mod speech;
 mod translate;
@@ -49,10 +50,69 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What the address bar holds: a video or post, an account, another page, or words.
+/// What the address bar holds: a video or post, a YouTube playlist or channel, an account, another page, or words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum RecognisedLink {
+    Media {
+        #[serde(flatten)]
+        link: links::MediaLink,
+        site: &'static str,
+        #[serde(rename = "lookingFor")]
+        looking_for: &'static str,
+        /// Present when a YouTube watch link also carries `list=` so the UI can offer "View whole playlist".
+        #[serde(skip_serializing_if = "Option::is_none")]
+        playlist: Option<links::PlaylistLink>,
+    },
+    Playlist {
+        #[serde(rename = "playlistKind")]
+        playlist_kind: links::PlaylistKind,
+        id: String,
+        url: String,
+        site: &'static str,
+    },
+    Account {
+        #[serde(flatten)]
+        link: links::AccountLink,
+        site: &'static str,
+    },
+    Web {
+        url: String,
+    },
+    Text {
+        text: String,
+    },
+}
+
+fn recognise_link_inner(text: &str) -> RecognisedLink {
+    let playlist = links::match_playlist(text);
+    if let Some(ref pl) = playlist {
+        if matches!(pl.kind, links::PlaylistKind::Playlist | links::PlaylistKind::Channel) {
+            return RecognisedLink::Playlist {
+                playlist_kind: pl.kind,
+                id: pl.id.clone(),
+                url: pl.url.clone(),
+                site: pl.platform.display_name(),
+            };
+        }
+    }
+    match links::recognise(text) {
+        Link::Media { link, site, looking_for } => RecognisedLink::Media {
+            link,
+            site,
+            looking_for,
+            playlist: playlist.filter(|pl| pl.kind == links::PlaylistKind::WatchPlaylist),
+        },
+        Link::Account { link, site } => RecognisedLink::Account { link, site },
+        Link::Web { url } => RecognisedLink::Web { url },
+        Link::Text { text } => RecognisedLink::Text { text },
+    }
+}
+
+/// What the address bar holds: a video or post, a YouTube playlist or channel, an account, another page, or words.
 #[tauri::command]
-fn recognise_link(text: String) -> Link {
-    links::recognise(&text)
+fn recognise_link(text: String) -> RecognisedLink {
+    recognise_link_inner(&text)
 }
 
 struct Lookups {
@@ -966,6 +1026,7 @@ pub fn run() {
             tauri::async_runtime::spawn(translate::Translating::work(app.handle().clone()));
             app.manage(search::Searching::default());
             app.manage(files::FileSearch::default());
+            app.manage(playlist::PlaylistListing::default());
             app.manage(Warned::default());
             app.manage(export::Exporting::default());
             app.manage(fix::Fixes::default());
@@ -998,6 +1059,8 @@ pub fn run() {
             // gallery-dl keeps its own cache, apart from yt-dlp's.
             let lister_engine = Engine { cache_dir: caches.gallery_dl, ..app.state::<Lookups>().engine.clone() };
             manager.set_lister(Some(account_lister(app.handle().clone(), lister_engine)));
+            let deferred_engine = app.state::<Lookups>().engine.clone();
+            manager.set_deferred_resolver(playlist::deferred_resolver(app.handle().clone(), deferred_engine, joins));
             // Windows names a Downloads folder for everyone; elsewhere it may be unset, so fall back to the usual one.
             let folder =
                 app.path().download_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))?;
@@ -1105,6 +1168,9 @@ pub fn run() {
             browser::page_media,
             account_signed_in,
             save_account,
+            playlist::list_playlist,
+            playlist::stop_playlist,
+            playlist::save_playlist,
             browser::save_found,
             browser::look_up_found,
             browser::download_found,
@@ -1408,6 +1474,7 @@ else:
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         }
     }
 

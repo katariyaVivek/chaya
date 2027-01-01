@@ -232,7 +232,25 @@ The *Looking in …* pill stands under what is already found.
 
 While downloading, a thin conic-gradient light circles the row's border once every 8 s. Paused, the
 light stays where it stopped at half strength. Waiting, finished and failed rows have only the
-hairline. Only downloading rows move, so the eye finds them.
+hairline. Only downloading rows move, so the eye finds them. A playlist video resolving its stream
+address lazily reads *Finding video…* until bytes begin to arrive.
+
+### d2. Playlist picker card
+
+A glass card (`.card.card--playlist.glass`) shown under the address bar on Home or inside the 360px
+*Found on this page* side sheet when a YouTube playlist or channel is pasted or browsed to (or when
+*View whole playlist* is chosen on a watch link with `list=`).
+
+- **Header:** Playlist or channel title, live video count in `.num` (*Listing videos…*, *N videos
+  found so far…*, or *N videos · M skipped*), and a close button that stops the flat listing.
+- **Selection bar:** *N chosen* in `.num` on the left, *Select all* and *Clear* text actions on the
+  right. Videos stream in selected by default; manual toggles are preserved as more entries arrive.
+- **Video list:** Scrollable list of compact rows, each with a checkbox, 64×36 16:9 thumbnail,
+  two-line title, and duration in `.num`.
+- **Footer:** Four-chip *Quality* radiogroup (*Best*, *Up to 1080p* default, *Up to 720p*, *Audio
+  only*) using `--text`/`--bg` active contrast (never `--accent` fills), a compact *Make subtitles*
+  toggle hidden for *Audio only*, primary `.pill.pill--primary.glass` *Save N videos* button, and a
+  one-line caption (*Saved as Up to 1080p · YouTube*).
 
 ### e. Drop-down
 
