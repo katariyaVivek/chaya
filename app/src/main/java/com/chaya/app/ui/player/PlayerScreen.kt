@@ -108,6 +108,8 @@ import com.chaya.app.library.FileToOpen
 import com.chaya.app.library.kindOf
 import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.speech.Making
+import com.chaya.app.speech.SpokenLanguage
+import com.chaya.app.speech.TinyAsr
 import com.chaya.app.speech.Whisper
 import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.Chapters
@@ -940,6 +942,9 @@ private fun PlayerScreenContent(
                         modifier = Modifier.weight(1f),
                     )
                 } else if (source.cached == null && Whisper.available) {
+                    // TinyASR, in the language last chosen for it, or the phone's own until one is
+                    val spoken = remember { SpokenLanguage.from(context) }
+                    var tinyAsr by remember { mutableStateOf(if (TinyAsr.available) TinyAsr.engineFor(spoken.first()) else null) }
                     UprightMakeSubtitlesContainer(Modifier.weight(1f)) {
                         MakeSubtitlesCard(
                             state = making,
@@ -955,6 +960,11 @@ private fun PlayerScreenContent(
                                     withContext(Dispatchers.IO) { app.speech.startOver(taskId) }
                                     partialRead++
                                 }
+                            },
+                            tinyAsr = tinyAsr,
+                            onLanguage = { language ->
+                                spoken.choose(language)
+                                tinyAsr = TinyAsr.engineFor(language)
                             },
                             // Parakeet first: the most accurate on the phone, for the languages it knows
                             models = remember {

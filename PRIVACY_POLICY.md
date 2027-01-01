@@ -163,9 +163,9 @@ Chaya talks only to the sites involved in what you do:
   file. Chaya downloads and installs nothing by itself: when a newer version is out, Settings shows
   a row that opens its release page in your browser if you tap it.
 - for *Make subtitles*, the first time a model is used, huggingface.co (and the server it sends the file from), to
-  fetch whisper.cpp's Tiny or Base model, or NVIDIA's Parakeet model (as sherpa-onnx's author publishes it), which
-  is then kept in the app's files. The request carries nothing about
-  you or the video. With the phone's own models, the video's sound is listened to on the phone and never sent
+  fetch whisper.cpp's Tiny or Base model, NVIDIA's Parakeet model (as sherpa-onnx's author publishes it), or
+  TinyASR's model for the language you chose, which is then kept in the app's files. The request carries nothing
+  about you or the video; for TinyASR, the name of the file says which few languages it is for. With the phone's own models, the video's sound is listened to on the phone and never sent
   anywhere.
 - for *Make subtitles* with Groq, OpenAI or Gemini, only when you choose that service on the card (it is never the
   default, and is offered only once you have saved that service's key under *AI model*): the video's sound, as

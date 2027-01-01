@@ -462,10 +462,19 @@ a quiet voice is heard. On the phone, `SpeechModel.PARAKEET` runs NVIDIA's Parak
 its prebuilt Android library fetched by `fetchSherpaOnnx` in `app/build.gradle.kts`, pinned by SHA-256, and its Kotlin
 API vendored in `com/k2fsa/sherpa/onnx`, kept whole from R8): each piece is cut into windows of about 25 s at their
 quietest moment, each window's timed tokens become words, and the language is guessed from them (`LanguageGuess`).
+TinyASR (`speech/TinyAsr.kt`) is a Rust library built by `src/main/cpp/tinyasr.cmake` from a pinned commit, behind the
+small bridge `chaya_tinyasr.c`, which Kotlin feeds a second of sound at a time, so nothing calls back. Its models are
+the `SpeechModel.TINYASR_…` entries, one for each few languages (`SpeechModel.languages`), each in a folder of its own
+with its voice detector, kept gzipped as they come and unpacked only while they load. It must be told the language, so
+its `Engine.OnPhone` carries one, which is part of the engine's key: a making carries on only in the same language.
+`SpokenLanguage` remembers the last chosen. On long speech that mixes two languages it goes silent for up to 17 s, so
+`SecondLook` finds every stretch of 2.5 s or more with sound but no words and has it heard again, in windows of 4 to
+8 s, leaving out a neighbouring word heard twice at the edges; on 25 minutes of Hindi tutorials with English in them,
+that took the words wrong from 24% to 10%. Thai, Lao and Burmese, which come a phrase at a time, are cut into words.
 `SubtitleStore.forgetSubtitles` deletes a video's subtitles with what was made from their lines (translations,
 highlights), keeping chapters and clips, so new ones can be made; `TranslationStore.remove` deletes one version;
 `SpeechModels.delete` frees a model. Translation asks for a sentence over several lines as a whole (`Translator.sentences`)
-and ends a full batch where a sentence does. An `Engine` is chosen per video: `OnPhone` (whisper.cpp or Parakeet) or `Cloud` (`CloudSpeech`: Groq's
+and ends a full batch where a sentence does. An `Engine` is chosen per video: `OnPhone` (whisper.cpp, Parakeet or TinyASR) or `Cloud` (`CloudSpeech`: Groq's
 `whisper-large-v3`, OpenAI's `whisper-1` or Google's `gemini-transcribe-1` with the key saved under AI model, or
 `OWN`, the person's own address and model (`OwnSpeech`, kept by `AiKeys` with its key under `speech`), through
 `CloudListener`. Its `Wire` says how: `WHISPER` sends each piece as WAV to `/audio/transcriptions` and reads back
@@ -478,7 +487,7 @@ to a service at the same time, others waiting their turn (`Making`: `Idle`, `Wai
 the app running with a notification (`SpeechNotice`) and *Stop*. After each piece what was heard is kept as a `Partial`
 (`SpeechProgress`, `<id>.partial.json` beside the subtitles), so making that was stopped, refused, or ended with the
 app carries on from the next piece with the same engine. *Stop* says `Idle` at once and ends the engine under way:
-`Whisper.stop`, Parakeet between windows, `CloudListener.cancel`. The sound decoded by `ClipMedia.decodePcm` into `Sound16k`'s five-minute pieces, each heard
+`Whisper.stop`, Parakeet between windows, TinyASR between seconds, `CloudListener.cancel`. The sound decoded by `ClipMedia.decodePcm` into `Sound16k`'s five-minute pieces, each heard
 and shifted to its place, and the lines written as the video's SRT through `SubtitleStore.write`.
 
 ## The person's own AI model (`ai/`)

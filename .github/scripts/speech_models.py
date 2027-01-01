@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEECH_MODELS_KT = ROOT / 'app' / 'src' / 'main' / 'java' / 'com' / 'chaya' / 'app' / 'speech' / 'SpeechModels.kt'
-MODELS_FOR_DEVICE_TESTS = ('TINY', 'PARAKEET')
+MODELS_FOR_DEVICE_TESTS = ('TINY', 'PARAKEET', 'TINYASR_HI_MR_UR')
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,7 @@ def parse_speech_models(kt_path: Path = SPEECH_MODELS_KT, models: tuple[str, ...
     if not default_source_match:
         raise ValueError('Could not find SpeechModels.SOURCE in SpeechModels.kt')
     default_source = default_source_match.group(1).rstrip('/')
+    model_file = r'ModelFile\(\s*"([^"]+)"\s*,\s*([0-9_]+)\s*,\s*"([0-9a-fA-F]{64})"\s*\)'
 
     pinned: list[PinnedModelFile] = []
     for model_name in models:
@@ -64,12 +65,19 @@ def parse_speech_models(kt_path: Path = SPEECH_MODELS_KT, models: tuple[str, ...
         base_url = (source_match.group(1) if source_match else default_source).rstrip('/')
         folder = folder_match.group(1).strip('/') if folder_match else ''
 
-        files = re.findall(
-            r'ModelFile\(\s*"([^"]+)"\s*,\s*([0-9_]+)\s*,\s*"([0-9a-fA-F]{64})"\s*\)',
-            block,
-        )
+        files = re.findall(model_file, block)
         if not files:
             raise ValueError(f'No ModelFile entries found for SpeechModel.{model_name}')
+        if model_name.startswith('TINYASR_'):
+            # TinyASR's entries name only their own file: where they come from and the voice detector each also has are
+            # constants, and the folder is named after the file, as SpeechModel's constructor for them does.
+            source_match = re.search(r'TINYASR_SOURCE\s*=\s*"([^"]+)"', text)
+            voice_match = re.search(r'TINYASR_VOICE\s*=\s*' + model_file, text)
+            if not source_match or not voice_match:
+                raise ValueError('Could not find TINYASR_SOURCE and TINYASR_VOICE in SpeechModels.kt')
+            base_url = source_match.group(1).rstrip('/')
+            folder = f"tinyasr-{files[0][0].removesuffix('.tzf.gz')}"
+            files.append(voice_match.groups())
         for filename, raw_size, digest in files:
             size = int(raw_size.replace('_', ''))
             rel_path = f'{folder}/{filename}' if folder else filename

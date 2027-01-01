@@ -20,6 +20,10 @@
 -keepclasseswithmembernames class com.chaya.app.speech.Whisper {
     native <methods>;
 }
+# TinyASR's bridge (src/main/cpp/chaya_tinyasr.c) is found by its class's and methods' names; it calls nothing back.
+-keepclasseswithmembernames class com.chaya.app.speech.TinyAsr {
+    native <methods>;
+}
 
 # sherpa-onnx's JNI library finds its Kotlin classes and reads their fields by name (src/main/java/com/k2fsa/sherpa/onnx):
 # kept whole, so R8 renames nothing it looks up.

@@ -141,7 +141,7 @@ def test_device_tests_workflow_exposes_live_network_dispatch_input_and_accurate_
     assert '@LiveNetwork' in text.splitlines()[6] or '@LiveNetwork' in '\n'.join(text.splitlines()[:12])
 
 
-def test_speech_models_script_parses_tiny_and_parakeet_pins_from_kotlin():
+def test_speech_models_script_parses_tiny_parakeet_and_tinyasr_pins_from_kotlin():
     pinned = speech_models.parse_speech_models()
     by_rel = {item.rel_path: item for item in pinned}
 
@@ -150,7 +150,10 @@ def test_speech_models_script_parses_tiny_and_parakeet_pins_from_kotlin():
     assert 'parakeet-tdt-0.6b-v3/decoder.int8.onnx' in by_rel
     assert 'parakeet-tdt-0.6b-v3/joiner.int8.onnx' in by_rel
     assert 'parakeet-tdt-0.6b-v3/tokens.txt' in by_rel
-    assert len(pinned) == 5
+    assert len(pinned) == 7
+    hindi = by_rel['tinyasr-hi-mr-ur/hi-mr-ur.tzf.gz']
+    assert hindi.url.endswith('/models/hi-mr-ur.tzf.gz') and 'TelegramMessenger/TinyASR/resolve/' in hindi.url
+    assert by_rel['tinyasr-hi-mr-ur/silero_vad.onnx.gz'].size == 1_936_861
 
     for item in pinned:
         assert item.size > 0

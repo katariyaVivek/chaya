@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.width
@@ -18,6 +19,7 @@ import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Engine
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.SpeechModel
+import com.chaya.app.speech.TinyAsr
 import com.chaya.app.ui.theme.ChayaTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -136,6 +138,44 @@ class SpeechViewsTest {
         composeRule.onNodeWithText("Waiting for the video before it").assertExists()
         composeRule.onNodeWithText("Stop").performClick()
         assertEquals(1, stopped)
+    }
+
+    @Test
+    fun `TinyASR is offered after Parakeet, in the language last chosen, which its row changes`() {
+        val made = mutableListOf<Engine>()
+        val remembered = mutableListOf<String>()
+        var tinyAsr by androidx.compose.runtime.mutableStateOf(TinyAsr.engineFor("hi"))
+        composeRule.setContent {
+            MakeSubtitlesCard(
+                state = Making.Idle,
+                fetched = { it == SpeechModel.TINYASR_HI_MR_UR },
+                onMake = { made += it },
+                onStop = {},
+                models = listOf(SpeechModel.PARAKEET, SpeechModel.TINY),
+                tinyAsr = tinyAsr,
+                onLanguage = { remembered += it; tinyAsr = TinyAsr.engineFor(it) },
+            )
+        }
+        composeRule.onNodeWithText("Fetch 671 MB and make subtitles").assertExists()
+        composeRule.onNodeWithText("Spoken language").assertDoesNotExist()
+        composeRule.onNodeWithText("Small and quick · on the phone").performClick()
+        composeRule.onNodeWithText("Hindi").assertExists()
+        composeRule.onNodeWithText("Make subtitles").performClick()
+        assertEquals(listOf<Engine>(Engine.OnPhone(SpeechModel.TINYASR_HI_MR_UR, "hi")), made)
+
+        // Another language: its own model, not on the phone yet
+        composeRule.onNodeWithText("Spoken language").performClick()
+        composeRule.onNodeWithText("Spanish").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("es"), remembered)
+        composeRule.onNodeWithText("Small and quick · 34 MB").assertExists()
+        composeRule.onNodeWithText("Fetch 34 MB and make subtitles").performClick()
+        assertEquals(Engine.OnPhone(SpeechModel.TINYASR_EN_ES_IT_PT, "es"), made.last())
+    }
+
+    @Test
+    fun `making stopped with TinyASR says its language`() {
+        assertEquals("TinyASR in Hindi", engineName(TinyAsr.engineFor("hi")!!))
+        assertEquals("Parakeet", engineName(Engine.OnPhone(SpeechModel.PARAKEET)))
     }
 
     @Test
