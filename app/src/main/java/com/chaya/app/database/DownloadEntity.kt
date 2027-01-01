@@ -8,6 +8,7 @@ import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.HeaderCodec
 import com.chaya.app.download.LookupSource
+import com.chaya.app.download.QualityCap
 import com.chaya.app.download.TrackIdentity
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitlePipelineStage
@@ -98,6 +99,9 @@ data class DownloadEntity(
     /** User-facing failure reason for the post-download subtitle pipeline, if any (v9+). */
     @ColumnInfo(name = "subtitle_error")
     val subtitleError: String? = null,
+    /** Quality cap for a deferred video whose media address is looked up when its turn comes (v11+). */
+    @ColumnInfo(name = "deferred_quality")
+    val deferredQuality: String? = null,
 ) {
     val progressFraction: Float
         get() = if (totalBytes != null && totalBytes > 0) {
@@ -144,6 +148,7 @@ data class DownloadEntity(
         } else {
             null
         },
+        deferredQuality = QualityCap.fromDb(deferredQuality),
     )
 
     companion object {
@@ -224,6 +229,7 @@ data class DownloadEntity(
             subtitleTargetLanguage = task.subtitlePipeline?.targetLanguage,
             subtitleStage = task.subtitlePipeline?.stage?.name,
             subtitleError = task.subtitlePipeline?.error,
+            deferredQuality = task.deferredQuality?.dbKey,
             )
         }
     }

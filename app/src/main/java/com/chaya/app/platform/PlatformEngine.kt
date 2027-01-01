@@ -30,7 +30,7 @@ import java.io.File
  * made once, when Python starts, before anything imports yt-dlp. Without it the app's copy is used.
  */
 class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
-    LinkFinder, ProfileListing, FileFinder, SiteReader {
+    LinkFinder, ProfileListing, PlaylistListing, FileFinder, SiteReader {
     private val appContext = context.applicationContext
 
     override suspend fun find(url: String, cookieFile: File?): PlatformMedia = extract(url, cookieFile)
@@ -54,6 +54,30 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
 
     // An account's listing can take minutes; it has its own turn so single links are not held up behind it.
     private val oneListing = Mutex()
+
+    // Flat playlist/channel listings run signed out on their own turn so they do not block single-video lookups.
+    private val onePlaylistListing = Mutex()
+
+    /** Lists a YouTube playlist or channel flat (`chaya_engine.playlists.list_playlist`), signed out. */
+    override suspend fun listPlaylist(url: String, out: File, stop: File): String =
+        onePlaylistListing.withLock {
+            withContext(Dispatchers.IO) {
+                try {
+                    python().getModule("chaya_engine.playlists").callAttr(
+                        "list_playlist",
+                        url,
+                        cacheDir().absolutePath,
+                        out.absolutePath,
+                        stop.absolutePath,
+                    ).toString().also { sets?.runFinished(engineFailed = false) }
+                } catch (e: PyException) {
+                    sets?.runFinished(engineFailed = true)
+                    ENGINE_FAILED
+                } catch (e: LinkageError) {
+                    ENGINE_FAILED
+                }
+            }
+        }
 
     /** Lists an account's posts for its ZIP archive (`chaya_engine.profiles`); returns the engine's JSON summary. */
     override suspend fun list(profile: ProfileMatch, cookieFile: File?, out: File, stop: File): String =

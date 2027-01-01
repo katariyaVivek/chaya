@@ -1,7 +1,9 @@
 package com.chaya.app.browser
 
+import com.chaya.app.download.QualityCap
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.platform.PlaylistVideo
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.ui.components.QualityPickerState
 
@@ -28,6 +30,9 @@ sealed interface BrowserSheet {
     /** An account's posts saved as one ZIP ([BrowserUiState.profile]). */
     data object Profile : BrowserSheet
 
+    /** A YouTube playlist or channel whose videos can be picked and queued ([com.chaya.app.platform.PlaylistState]). */
+    data object Playlist : BrowserSheet
+
     /** A stream's qualities: reading them, ready to choose, or why they could not be read. */
     data class Quality(val picker: QualityPickerState) : BrowserSheet
 
@@ -47,6 +52,13 @@ sealed interface AskedDownload {
     data class LinkQuality(
         val choice: PlatformChoice,
         val subtitlePipeline: SubtitlePipeline? = null,
+    ) : AskedDownload
+
+    /** Videos chosen in the playlist picker sheet, queued for deferred per-video lookup. */
+    data class PlaylistSelection(
+        val videos: List<PlaylistVideo>,
+        val quality: QualityCap,
+        val makeSubtitles: Boolean = false,
     ) : AskedDownload
 }
 

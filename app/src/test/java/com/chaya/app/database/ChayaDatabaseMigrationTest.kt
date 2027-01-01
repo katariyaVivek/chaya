@@ -442,7 +442,7 @@ class ChayaDatabaseMigrationTest {
             .addMigrations(
                 ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
                 ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7, ChayaDatabase.MIGRATION_7_8,
-                ChayaDatabase.MIGRATION_8_9, ChayaDatabase.MIGRATION_9_10,
+                ChayaDatabase.MIGRATION_8_9, ChayaDatabase.MIGRATION_9_10, ChayaDatabase.MIGRATION_10_11,
             )
             .allowMainThreadQueries()
             .build()
@@ -560,6 +560,48 @@ class ChayaDatabaseMigrationTest {
                 assertTrue(cursor.isNull(4))
             }
         }
+    }
+
+    @Test
+    fun `migrate 10 to 11 adds nullable deferred_quality column and preserves rows`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3,
+            ChayaDatabase.MIGRATION_3_4,
+            ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6,
+            ChayaDatabase.MIGRATION_6_7,
+            ChayaDatabase.MIGRATION_7_8,
+            ChayaDatabase.MIGRATION_8_9,
+            ChayaDatabase.MIGRATION_9_10,
+            ChayaDatabase.MIGRATION_10_11,
+        ) { db ->
+            db.query("SELECT id, deferred_quality FROM downloads ORDER BY id").use { cursor ->
+                assertEquals(2, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1L, cursor.getLong(0))
+                assertTrue(cursor.isNull(1))
+                assertTrue(cursor.moveToNext())
+                assertEquals(2L, cursor.getLong(0))
+                assertTrue(cursor.isNull(1))
+            }
+        }
+    }
+
+    @Test
+    fun `deferredQuality round-trips through DownloadEntity`() {
+        val task = com.chaya.app.download.DownloadTask(
+            id = 45L,
+            url = "https://www.youtube.com/watch?v=abc12345678",
+            pageUrl = "https://www.youtube.com/watch?v=abc12345678",
+            fileName = "Sample.mp4",
+            mimeType = "video/mp4",
+            deferredQuality = com.chaya.app.download.QualityCap.UP_TO_1080P,
+        )
+        val entity = DownloadEntity.fromTask(task)
+        assertEquals("1080p", entity.deferredQuality)
+        val restored = entity.toTask()
+        assertEquals(com.chaya.app.download.QualityCap.UP_TO_1080P, restored.deferredQuality)
+        assertTrue(restored.isDeferred)
     }
 
     @Test

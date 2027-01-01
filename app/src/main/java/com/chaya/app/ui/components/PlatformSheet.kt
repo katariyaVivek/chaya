@@ -68,10 +68,15 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.chaya.app.detection.MediaNamer
 import com.chaya.app.download.DownloadNotification.formatFileSize
+import com.chaya.app.download.QualityCap
 import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.platform.PlaylistKind
+import com.chaya.app.platform.PlaylistMatch
+import com.chaya.app.platform.PlaylistState
+import com.chaya.app.platform.PlaylistVideo
 import com.chaya.app.platform.PostItem
 import com.chaya.app.platform.firstPick
 import com.chaya.app.subtitles.SubtitlePipeline
@@ -104,6 +109,8 @@ fun PlatformSheet(
     quickLanguages: List<String> = listOf("en", "es", "ja"),
     aiConfigured: Boolean = true,
     onOpenAiModel: (() -> Unit)? = null,
+    watchPlaylist: PlaylistMatch? = null,
+    onOpenPlaylist: ((PlaylistMatch) -> Unit)? = null,
 ) {
     if (state is LinkState.Idle) return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -115,7 +122,7 @@ fun PlatformSheet(
     ) {
         when (state) {
             LinkState.Idle -> Unit
-            is LinkState.Looking -> Looking(state)
+            is LinkState.Looking -> Looking(state, watchPlaylist, onOpenPlaylist)
             is LinkState.Found -> Found(
                 state = state,
                 onChoose = { choice, pipeline ->
@@ -127,15 +134,21 @@ fun PlatformSheet(
                 aiConfigured = aiConfigured,
                 onOpenAiModel = onOpenAiModel,
                 onOpenWebpage = onOpenWebpage,
+                watchPlaylist = watchPlaylist,
+                onOpenPlaylist = onOpenPlaylist,
             )
             is LinkState.FoundPost -> Post(state, onSavePost, onOpenWebpage)
-            is LinkState.Failed -> Failed(state, onRetry, onRetryWithSignIn, onOpenWebpage)
+            is LinkState.Failed -> Failed(state, onRetry, onRetryWithSignIn, onOpenWebpage, watchPlaylist, onOpenPlaylist)
         }
     }
 }
 
 @Composable
-private fun Looking(state: LinkState.Looking) {
+private fun Looking(
+    state: LinkState.Looking,
+    watchPlaylist: PlaylistMatch? = null,
+    onOpenPlaylist: ((PlaylistMatch) -> Unit)? = null,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -157,6 +170,16 @@ private fun Looking(state: LinkState.Looking) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (watchPlaylist != null && onOpenPlaylist != null) {
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(
+                onClick = { onOpenPlaylist(watchPlaylist) },
+                shape = CircleShape,
+                modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
+            ) {
+                Text("View whole playlist", style = MaterialTheme.typography.labelLarge)
+            }
+        }
     }
 }
 
@@ -173,6 +196,8 @@ private fun Found(
     aiConfigured: Boolean,
     onOpenAiModel: (() -> Unit)?,
     onOpenWebpage: (String) -> Unit,
+    watchPlaylist: PlaylistMatch? = null,
+    onOpenPlaylist: ((PlaylistMatch) -> Unit)? = null,
 ) {
     val choices = state.choices
     if (choices.isEmpty()) return
@@ -242,6 +267,15 @@ private fun Found(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+        if (watchPlaylist != null && onOpenPlaylist != null) {
+            OutlinedButton(
+                onClick = { onOpenPlaylist(watchPlaylist) },
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
+            ) {
+                Text("View whole playlist", style = MaterialTheme.typography.labelLarge)
+            }
         }
         TextButton(
             onClick = { onOpenWebpage(state.match.url) },
@@ -740,6 +774,8 @@ private fun Failed(
     onRetry: () -> Unit,
     onRetryWithSignIn: () -> Unit,
     onOpenWebpage: (String) -> Unit,
+    watchPlaylist: PlaylistMatch? = null,
+    onOpenPlaylist: ((PlaylistMatch) -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -794,6 +830,15 @@ private fun Failed(
                     Text("Use my sign-in", style = MaterialTheme.typography.labelLarge)
                 }
             }
+            if (watchPlaylist != null && onOpenPlaylist != null) {
+                OutlinedButton(
+                    onClick = { onOpenPlaylist(watchPlaylist) },
+                    shape = CircleShape,
+                    modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
+                ) {
+                    Text("View whole playlist", style = MaterialTheme.typography.labelLarge)
+                }
+            }
             FilledTonalButton(
                 onClick = { onOpenWebpage(state.match.url) },
                 shape = CircleShape,
@@ -827,3 +872,497 @@ private fun subtitleOf(state: LinkState.Found): String =
         state.media.author,
         state.media.durationSeconds?.let { MediaNamer.formatDuration(it) },
     ).joinToString(" · ")
+
+/**
+ * Multi-select picker sheet for a YouTube playlist or channel: videos stream in as flat listing runs,
+ * the person chooses which videos to save, one quality ceiling, and whether to make subtitles, then queues
+ * them for lazy per-video lookup in [com.chaya.app.download.DownloadManager].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlaylistSheet(
+    state: PlaylistState,
+    onDismiss: () -> Unit,
+    onSave: (List<PlaylistVideo>, QualityCap, Boolean) -> Unit,
+    onRetry: () -> Unit,
+    onOpenWebpage: (String) -> Unit = {},
+) {
+    if (state is PlaylistState.Idle) return
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        PlaylistSheetContent(
+            state = state,
+            onSave = onSave,
+            onRetry = onRetry,
+            onOpenWebpage = onOpenWebpage,
+        )
+    }
+}
+
+@Composable
+internal fun PlaylistSheetContent(
+    state: PlaylistState,
+    onSave: (List<PlaylistVideo>, QualityCap, Boolean) -> Unit,
+    onRetry: () -> Unit,
+    onOpenWebpage: (String) -> Unit = {},
+) {
+    when (state) {
+        PlaylistState.Idle -> Unit
+        is PlaylistState.Listing -> PlaylistPickerBody(
+            match = state.match,
+            title = state.title,
+            videos = state.videos,
+            skipped = state.skipped,
+            listing = true,
+            onSave = onSave,
+            onOpenWebpage = onOpenWebpage,
+        )
+        is PlaylistState.Ready -> PlaylistPickerBody(
+            match = state.match,
+            title = state.title,
+            videos = state.videos,
+            skipped = state.skipped,
+            listing = false,
+            onSave = onSave,
+            onOpenWebpage = onOpenWebpage,
+        )
+        is PlaylistState.Failed -> PlaylistFailedBody(
+            state = state,
+            onRetry = onRetry,
+            onOpenWebpage = onOpenWebpage,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaylistPickerBody(
+    match: PlaylistMatch,
+    title: String?,
+    videos: List<PlaylistVideo>,
+    skipped: Int,
+    listing: Boolean,
+    onSave: (List<PlaylistVideo>, QualityCap, Boolean) -> Unit,
+    onOpenWebpage: (String) -> Unit,
+) {
+    val haptics = rememberHaptics()
+    var selectNewByDefault by remember(match.url) { mutableStateOf(true) }
+    var toggledIds by remember(match.url) { mutableStateOf(emptySet<String>()) }
+    var quality by remember(match.url) { mutableStateOf(QualityCap.UP_TO_1080P) }
+    var makeSubtitles by remember(match.url) { mutableStateOf(false) }
+
+    fun isSelected(id: String): Boolean = if (selectNewByDefault) id !in toggledIds else id in toggledIds
+
+    val selectedVideos = remember(videos, selectNewByDefault, toggledIds) {
+        videos.filter { isSelected(it.id) }
+    }
+
+    val heading = title?.takeIf { it.isNotBlank() }
+        ?: if (match.kind == PlaylistKind.CHANNEL) "YouTube channel" else "YouTube playlist"
+    val countWord = if (videos.size == 1) "1 video" else "${videos.size} videos"
+    val subtitle = buildString {
+        append("YouTube")
+        if (listing && videos.isEmpty()) {
+            append(" · Finding videos…")
+        } else {
+            append(" · ")
+            append(countWord)
+            if (skipped > 0) append(" · $skipped skipped")
+            if (listing) append(" · finding more…")
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(start = PageMargin, end = PageMargin, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Header
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.politeLiveRegion(),
+            )
+        }
+
+        if (videos.isEmpty() && listing) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    text = "Finding videos from YouTube…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            // Selection bar: chosen count + Select all / Clear
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${selectedVideos.size} chosen",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        selectNewByDefault = true
+                        toggledIds = emptySet()
+                    },
+                    enabled = selectedVideos.size < videos.size,
+                    shape = CircleShape,
+                ) {
+                    Text("Select all", style = MaterialTheme.typography.labelLarge)
+                }
+                TextButton(
+                    onClick = {
+                        selectNewByDefault = false
+                        toggledIds = emptySet()
+                    },
+                    enabled = selectedVideos.isNotEmpty(),
+                    shape = CircleShape,
+                ) {
+                    Text("Clear", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Scrollable video list
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(videos, key = { it.id }) { video ->
+                    val checked = isSelected(video.id)
+                    PlaylistVideoRow(
+                        video = video,
+                        selected = checked,
+                        onToggle = {
+                            toggledIds = if (video.id in toggledIds) toggledIds - video.id else toggledIds + video.id
+                        },
+                    )
+                }
+                if (listing) {
+                    item(key = "playlist-listing-more") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = "Finding more videos…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Quality cap chips
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Quality",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QualityCap.entries.forEach { option ->
+                        val picked = quality == option
+                        Surface(
+                            shape = CircleShape,
+                            color = if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = if (picked) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .selectable(
+                                    selected = picked,
+                                    role = Role.RadioButton,
+                                    onClick = { quality = option },
+                                ),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (picked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Optional subtitles switch for video qualities
+            if (!quality.audioOnly) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .toggleable(
+                            value = makeSubtitles,
+                            role = Role.Switch,
+                            onValueChange = { makeSubtitles = it },
+                        )
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Make subtitles",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = makeSubtitles,
+                        onCheckedChange = null,
+                    )
+                }
+            }
+        }
+
+        // Primary ink CTA
+        Button(
+            onClick = {
+                haptics.saved()
+                onSave(selectedVideos, quality, !quality.audioOnly && makeSubtitles)
+            },
+            enabled = selectedVideos.isNotEmpty(),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).pressScale(0.98f),
+        ) {
+            Icon(imageVector = ChayaIcons.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = savePlaylistLabel(selectedVideos.size),
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            )
+        }
+        Text(
+            text = "${quality.label} · saved one by one",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextButton(
+            onClick = { onOpenWebpage(match.url) },
+            shape = CircleShape,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        ) {
+            Text(
+                text = "Open webpage",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistVideoRow(
+    video: PlaylistVideo,
+    selected: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = selected,
+                role = Role.Checkbox,
+                onValueChange = { onToggle() },
+            )
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(96.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = ChayaIcons.Movie,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            if (!video.thumbnailUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = video.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = video.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val duration = video.formattedDuration
+            if (duration != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = duration,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .then(
+                    if (selected) {
+                        Modifier.background(MaterialTheme.colorScheme.primary)
+                    } else {
+                        Modifier.border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    }
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = ChayaIcons.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaylistFailedBody(
+    state: PlaylistState.Failed,
+    onRetry: () -> Unit,
+    onOpenWebpage: (String) -> Unit,
+) {
+    val heading = if (state.match.kind == PlaylistKind.CHANNEL) {
+        "Couldn't list this channel"
+    } else {
+        "Couldn't list this playlist"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = PageMargin, vertical = 24.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(
+                imageVector = ChayaIcons.Error,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(24.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "YouTube",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(2.dp))
+                SheetHeading(text = heading)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = state.problem.message ?: "The playlist couldn't be listed right now.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.assertiveLiveRegion(),
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onRetry,
+                shape = CircleShape,
+                modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
+            ) {
+                Text("Try again", style = MaterialTheme.typography.labelLarge)
+            }
+            FilledTonalButton(
+                onClick = { onOpenWebpage(state.match.url) },
+                shape = CircleShape,
+                modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
+            ) {
+                Text("Open webpage", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+private fun savePlaylistLabel(count: Int): String = when (count) {
+    0 -> "Select videos to save"
+    1 -> "Save 1 video"
+    else -> "Save $count videos"
+}

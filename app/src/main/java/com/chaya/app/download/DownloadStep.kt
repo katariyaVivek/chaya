@@ -35,6 +35,9 @@ sealed interface DownloadStep {
     /** A finished stream being saved as an MP4 file, [fraction] of the way there (0 to 1). */
     data class SavingAsMp4(val fraction: Float) : DownloadStep
 
+    /** A deferred video (from a playlist or channel) whose media address is being looked up now. */
+    data object FindingVideo : DownloadStep
+
     /** A torrent with nobody to fetch from yet, or none any more: its people are being looked for. */
     data object FindingPeople : DownloadStep
 

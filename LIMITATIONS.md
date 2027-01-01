@@ -20,6 +20,14 @@ These are deliberate scope decisions, not open bugs.
 - **Links to a single video on YouTube, Instagram, TikTok, X and Pinterest**, looked up by yt-dlp running on
   the phone, with one choice per quality. Where a site serves picture and sound separately, Chaya
   downloads both and joins them into one MP4 or WebM.
+- **YouTube playlists and channels** (Android only; Chaya for Windows cannot do this yet): pasting,
+  sharing, or opening a YouTube playlist (`/playlist?list=...`) or channel (`/@handle`, `/channel/...`,
+  `/c/...`, `/user/...`) lists its videos flat as they arrive so you can pick which ones to save and one
+  quality ceiling (`Best`, `Up to 1080p`, `Up to 720p`, or `Audio only`), with optional subtitles. A
+  `watch?v=...&list=...` link looks up that single video right away and offers *View whole playlist* to
+  switch to the playlist picker. Each chosen video's media address is looked up only when its turn in the
+  download queue comes, a few at a time, always signed out — private, deleted, live, upcoming, or
+  sign-in-only videos are skipped or fail individually without stopping the rest.
 - **A link to a video on another site**, pasted, shared or typed into the address bar, is looked up by yt-dlp
   too. It works where yt-dlp knows the site; where it does not, a typed or pasted address opens as a page
   instead, and a shared one says no video was found. Only the five sites above are recognised while
