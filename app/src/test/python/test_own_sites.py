@@ -412,6 +412,7 @@ def test_a_single_video_page_listed_is_found_itself(web, monkeypatch):
     address = 'https://vimeo.com/76979871'
     known = {'title': 'The new player', 'webpage_url': address, 'url': 'https://cdn.example/x.mp4'}
     monkeypatch.setattr('yt_dlp.YoutubeDL', type('Fake', (), {
+        'build_request_director': lambda self, handlers: None,
         '__init__': lambda self, options: None, '__enter__': lambda self: self, '__exit__': lambda self, *args: None,
         'extract_info': lambda self, asked, download: known}))
     assert [result['url'] for result in found(web, 'new player', site=address)] == [address]
@@ -620,3 +621,137 @@ def test_a_slow_page_does_not_hold_up_the_others(web, monkeypatch):
     assert status(web)[0]['whole']
     assert len(web.asked_for('/p0')) == 1, 'it was not given up'
     assert len(found(web, 'whole title')) == 8
+
+
+# --- Public-only isolation ---
+
+
+def _start_recorder_server(host='127.0.0.1', status_code=200, body=b'<html></html>', headers=None):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    recorded = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            recorded.append({'method': self.command, 'path': self.path, 'headers': dict(self.headers)})
+            self.send_response(status_code)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_HEAD = do_CONNECT = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer((host, 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    return server, recorded
+
+
+def test_listing_an_account_site_refuses_loopback_and_ignores_proxy(web, monkeypatch, tmp_path):
+    import socket
+
+    proxy, proxy_asked = _start_recorder_server('127.0.0.1', status_code=200, body=b'<html>proxied</html>')
+    local_asked = []
+    real_create_connection = socket.create_connection
+    real_getaddrinfo = socket.getaddrinfo
+
+    def spy_create_connection(address, *args, **kwargs):
+        if address[0] in ('127.0.0.1', '127.0.0.2', '::1'):
+            local_asked.append(address)
+        return real_create_connection(address, *args, **kwargs)
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == 'vimeo.com':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.2', port or 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setattr(web.search, '_on_the_internet', lambda address: address.is_global)
+        monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+        monkeypatch.setattr(socket, 'create_connection', spy_create_connection)
+
+        site, = status(web, 'http://vimeo.com/76979871')
+        assert site['count'] == 0
+        assert web.own._load('http://vimeo.com/76979871', web.cache)['problem'] == 'network'
+        assert proxy_asked == []
+        assert local_asked == []
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+
+
+def test_youtube_channel_search_refuses_loopback_and_ignores_proxy(web, monkeypatch):
+    import socket
+
+    proxy, proxy_asked = _start_recorder_server('127.0.0.1', status_code=200, body=b'<html>proxied</html>')
+    local_asked = []
+    real_create_connection = socket.create_connection
+    real_getaddrinfo = socket.getaddrinfo
+
+    def spy_create_connection(address, *args, **kwargs):
+        if address[0] in ('127.0.0.1', '127.0.0.2', '::1'):
+            local_asked.append(address)
+        return real_create_connection(address, *args, **kwargs)
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == 'www.youtube.com':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.2', port or 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setattr(web.search, '_on_the_internet', lambda address: address.is_global)
+        monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+        monkeypatch.setattr(socket, 'create_connection', spy_create_connection)
+
+        index = {'account': True, 'site': 'https://www.youtube.com/@NASA', 'form': None, 'at': 'https://www.youtube.com/@NASA'}
+        assert web.own._ask(index, 'artemis', web.cache) == {}
+        assert proxy_asked == []
+        assert local_asked == []
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+
+
+def test_your_sites_search_ignores_proxy_netrc_and_blocks_redirect_to_local(web, monkeypatch, tmp_path):
+    proxy, proxy_asked = _start_recorder_server('127.0.0.1', status_code=200, body=b'<html>proxied</html>')
+    local, local_asked = _start_recorder_server('127.0.0.2', status_code=200, body=b'<title>Router</title>')
+    netrc = tmp_path / 'netrc'
+    netrc.write_text('machine 127.0.0.1 login alice password secret\nmachine 127.0.0.2 login bob password secret\n')
+    netrc.chmod(0o600)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setenv('NETRC', str(netrc))
+        monkeypatch.setattr(web.search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+
+        page(web, '/', '<a href="/moon-walk">Moon walk</a><a href="/hop">Hop</a>')
+        web.pages['/hop'] = (302, {'Location': f'http://127.0.0.2:{local.server_port}/admin'}, b'')
+
+        assert names(found(web, 'moon walk')) == ['Moon walk']
+        assert proxy_asked == []
+        assert local_asked == []
+        assert web.asked and all('Authorization' not in req['headers'] for req in web.asked)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        local.shutdown()
+        local.server_close()
+

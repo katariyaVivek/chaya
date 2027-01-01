@@ -49,6 +49,7 @@ class _PublicRequestsAdapter(HTTPAdapter):
 def _pin_public_session(session):
     if session is None or not hasattr(session, 'mount') or not hasattr(session, 'adapters'):
         return
+    session.trust_env = False
     for prefix in ('http://', 'https://'):
         existing = session.adapters.get(prefix)
         adapter = _PublicRequestsAdapter(

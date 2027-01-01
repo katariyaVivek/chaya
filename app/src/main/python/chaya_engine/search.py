@@ -411,9 +411,9 @@ def _sites(query, kind, cache_dir, newest):
 
 
 def _ytdlp(cache_dir, **more):
-    from yt_dlp import YoutubeDL
+    from . import page_media
 
-    return YoutubeDL({
+    return page_media.reader({
         'quiet': True, 'no_warnings': True, 'skip_download': True, 'extract_flat': True, 'socket_timeout': 15, 'retries': 1,
         'extractor_retries': 1, 'cachedir': cache_dir or False, 'color': 'no_color',
         # "3 weeks ago", as YouTube's lists have it, made a date
@@ -592,6 +592,7 @@ class _PublicAdapter(HTTPAdapter):
 
 def _public_session():
     session = requests.Session()
+    session.trust_env = False
     session.mount('http://', _PublicAdapter())
     session.mount('https://', _PublicAdapter())
     return session

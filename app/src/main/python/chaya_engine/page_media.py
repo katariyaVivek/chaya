@@ -9,7 +9,7 @@ network, and without cookies.
 """
 from urllib.parse import urlsplit
 
-from yt_dlp import YoutubeDL
+import yt_dlp
 from yt_dlp.networking import _requests
 from yt_dlp.utils import DownloadError
 
@@ -28,8 +28,16 @@ class _PublicRH(_requests.RequestsRH):
 
     RH_KEY = 'ChayaPublic'
 
+    def __init__(self, *args, **kwargs):
+        kwargs['proxies'] = {}
+        super().__init__(*args, **kwargs)
+
+    def _get_proxies(self, request):
+        return {}
+
     def _create_instance(self, *args, **kwargs):
         session = super()._create_instance(*args, **kwargs)
+        session.trust_env = False
         for adapter in session.adapters.values():
             adapter.poolmanager.pool_classes_by_scheme = {'http': s._PublicHTTPPool, 'https': s._PublicHTTPSPool}
         return session
@@ -37,7 +45,7 @@ class _PublicRH(_requests.RequestsRH):
 
 def reader(options):
     """A yt-dlp that asks only servers on the internet."""
-    ydl = YoutubeDL(options)
+    ydl = yt_dlp.YoutubeDL(options)
     ydl.__dict__['_request_director'] = ydl.build_request_director([_PublicRH])
     return ydl
 
