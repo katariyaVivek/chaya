@@ -36,6 +36,8 @@ pub struct Format {
     pub headers: BTreeMap<String, String>,
     /// yt-dlp's rank for an audio track's language: 10 original, 5 the site's default, -1 other dubs.
     pub language_preference: Option<i64>,
+    /// yt-dlp's rank for the format itself: negative for unplayable (-100), damaged (-10), or watermarked (-2) copies.
+    pub preference: Option<i64>,
     /// "SDR", "HDR10", "HLG" and so on.
     pub dynamic_range: Option<String>,
     /// A DASH format's pieces in order (its initialization section first), as yt-dlp found them in the
@@ -98,6 +100,15 @@ impl Format {
     /// HDR looks washed out where it cannot be shown, so SDR is preferred.
     pub fn is_standard_range(&self) -> bool {
         self.dynamic_range.as_deref().is_none_or(|r| r.eq_ignore_ascii_case("sdr"))
+    }
+
+    /// Formats yt-dlp flags as unplayable (such as TikTok's `bytevc2` tracks), which players cannot open.
+    pub fn is_unplayable(&self) -> bool {
+        let bytevc2 = self.video_codec.as_deref().is_some_and(|c| {
+            let lower = c.to_ascii_lowercase();
+            lower == "bytevc2" || lower.starts_with("bytevc2.")
+        });
+        bytevc2 || self.note.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains("unplayable"))
     }
 
     /// The side people name a quality by: 1920x1080 and 1080x1920 are both "1080p".
@@ -314,6 +325,7 @@ fn format(f: &Map<String, Value>) -> Option<Format> {
         language: text(f, "language"),
         headers: headers(f),
         language_preference: integer(f, "language_preference"),
+        preference: integer(f, "preference"),
         dynamic_range: text(f, "dynamic_range"),
         fragments: f
             .get("fragments")
@@ -615,6 +627,36 @@ mod tests {
         assert_eq!(vertical.quality(), Some(1080));
         assert_eq!(Format { height: Some(720), ..f(None, None) }.quality(), Some(720));
         assert_eq!(Format { height: Some(0), ..f(None, None) }.quality(), None);
+    }
+
+    #[test]
+    fn format_preference_is_parsed_and_unplayable_tracks_are_detected() {
+        let media = parse(
+            r#"{"media": {"title": "T", "formats": [
+                {"format_id": "b2", "url": "https://cdn.example/b2.mp4", "vcodec": "bytevc2",
+                 "format_note": "UNPLAYABLE", "preference": -100},
+                {"format_id": "b2-sub", "url": "https://cdn.example/b2s.mp4", "vcodec": "ByteVC2.0.1",
+                 "preference": -100},
+                {"format_id": "note-only", "url": "https://cdn.example/no.mp4", "vcodec": "avc1.64001f",
+                 "format_note": "720p, unplayable", "preference": 0},
+                {"format_id": "b1", "url": "https://cdn.example/b1.mp4", "vcodec": "bytevc1",
+                 "format_note": "720p", "preference": -2},
+                {"format_id": "unset", "url": "https://cdn.example/u.mp4", "vcodec": "avc1.64001f",
+                 "preference": null}
+            ]}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(media.formats[0].preference, Some(-100));
+        assert!(media.formats[0].is_unplayable());
+        assert_eq!(media.formats[1].preference, Some(-100));
+        assert!(media.formats[1].is_unplayable());
+        assert_eq!(media.formats[2].preference, Some(0));
+        assert!(media.formats[2].is_unplayable());
+        assert_eq!(media.formats[3].preference, Some(-2));
+        assert!(!media.formats[3].is_unplayable(), "bytevc1 is playable");
+        assert_eq!(media.formats[4].preference, None);
+        assert!(!media.formats[4].is_unplayable());
     }
 
     #[test]

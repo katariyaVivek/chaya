@@ -23,7 +23,7 @@ from . import posts
 _FORMAT_FIELDS = (
     'format_id', 'url', 'ext', 'protocol', 'width', 'height', 'fps', 'vcodec', 'acodec',
     'tbr', 'abr', 'filesize', 'filesize_approx', 'format_note', 'language', 'language_preference',
-    'dynamic_range', 'http_headers',
+    'preference', 'dynamic_range', 'http_headers',
 )
 _INFO_FIELDS = (
     'id', 'title', 'uploader', 'channel', 'duration', 'webpage_url', 'extractor_key', 'is_live',

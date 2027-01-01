@@ -30,6 +30,8 @@ data class PlatformFormat(
     val headers: Map<String, String>,
     /** yt-dlp's rank for an audio track's language: 10 original, 5 the site's default, -1 other dubs, -10 descriptive. */
     val languagePreference: Int? = null,
+    /** yt-dlp's rank for the format itself: negative for unplayable (-100), damaged (-10), or watermarked (-2) copies. */
+    val preference: Int? = null,
     /** "SDR", "HDR10", "HLG" and so on; null when unknown. */
     val dynamicRange: String? = null,
     /** yt-dlp's own `format_id`; null when it gave none ([id] is then made up from the address, and is no identity). */
@@ -76,6 +78,14 @@ data class PlatformFormat(
 
     /** HDR pictures look washed out on screens and players that cannot show HDR, so SDR is preferred. */
     val isStandardRange: Boolean get() = dynamicRange == null || dynamicRange.equals("SDR", ignoreCase = true)
+
+    /** Formats yt-dlp flags as unplayable (such as TikTok's `bytevc2` tracks), which players cannot open. */
+    val isUnplayable: Boolean
+        get() {
+            val codec = videoCodec?.lowercase(Locale.ROOT)
+            if (codec == "bytevc2" || codec?.startsWith("bytevc2.") == true) return true
+            return note?.lowercase(Locale.ROOT)?.contains("unplayable") == true
+        }
 
     /**
      * The side of the picture people name a quality by: 1920x1080 and 1080x1920 are both "1080p".
@@ -252,6 +262,7 @@ data class PlatformMedia(
                 language = f.str("language"),
                 headers = headers,
                 languagePreference = f.int("language_preference"),
+                preference = f.int("preference"),
                 dynamicRange = f.str("dynamic_range"),
                 formatId = formatId,
                 exactSize = f.exactSize("filesize"),

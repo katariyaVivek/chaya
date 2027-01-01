@@ -43,23 +43,26 @@ data class PlatformChoice(
  */
 object FormatSelector {
 
-    /** Prefers MP4 (plays everywhere), then SDR, then the higher bitrate. */
-    private val byPreference = compareByDescending<PlatformFormat> { it.ext.equals("mp4", ignoreCase = true) }
+    /** Prefers higher yt-dlp preference, then MP4 (plays everywhere), then SDR, then the higher bitrate. */
+    private val byPreference = compareByDescending<PlatformFormat> { it.preference ?: 0 }
+        .thenByDescending { it.ext.equals("mp4", ignoreCase = true) }
         .thenByDescending { it.isStandardRange }
         .thenByDescending { it.bitrateKbps ?: 0.0 }
 
-    /** For picture-only tracks that will be joined to sound: MP4 container, then H.264, then SDR, then bitrate. */
-    private val byMergeCompatibility = compareByDescending<PlatformFormat> { it.ext.equals("mp4", ignoreCase = true) }
+    /** For picture-only tracks that will be joined to sound: yt-dlp preference, then MP4 container, then H.264, then SDR, then bitrate. */
+    private val byMergeCompatibility = compareByDescending<PlatformFormat> { it.preference ?: 0 }
+        .thenByDescending { it.ext.equals("mp4", ignoreCase = true) }
         .thenByDescending { it.videoCodec?.lowercase(Locale.ROOT)?.startsWith("avc") == true }
         .thenByDescending { it.isStandardRange }
         .thenByDescending { it.bitrateKbps ?: 0.0 }
 
     /**
-     * The original-language track (never a dub), then the plain track over the loudness-compressed one,
-     * then AAC-compatible MP4/M4A sound (preferring M4A, which joins to MP4 without re-encoding), then the
-     * higher bitrate.
+     * Higher yt-dlp preference, then the original-language track (never a dub), then the plain track over the
+     * loudness-compressed one, then AAC-compatible MP4/M4A sound (preferring M4A, which joins to MP4 without
+     * re-encoding), then the higher bitrate.
      */
-    private val byAudioPreference = compareByDescending<PlatformFormat> { it.languagePreference ?: 0 }
+    private val byAudioPreference = compareByDescending<PlatformFormat> { it.preference ?: 0 }
+        .thenByDescending { it.languagePreference ?: 0 }
         .thenByDescending { !it.isLoudnessCompressed }
         .thenByDescending { soundFitsMp4(it) }
         .thenByDescending { soundFitsMp4(it) && it.ext.equals("m4a", ignoreCase = true) }
@@ -115,9 +118,10 @@ object FormatSelector {
         // Saving a live broadcast needs a different approach than saving a finished video.
         if (media.isLive) return emptyList()
 
-        val hasAnyAudio = media.formats.any { it.hasAudio }
-        val audioOnly = media.formats.filter { it.isAudioOnly && it.isDirectFile }
-        val audioStreams = media.formats.filter { it.isAudioOnly && it.isSavableStream }
+        val playable = media.formats.filterNot { it.isUnplayable }
+        val hasAnyAudio = playable.any { it.hasAudio }
+        val audioOnly = playable.filter { it.isAudioOnly && it.isDirectFile }
+        val audioStreams = playable.filter { it.isAudioOnly && it.isSavableStream }
         val bestAudio = audioOnly.sortedWith(byAudioPreference).firstOrNull()
             ?: audioStreams.sortedWith(byAudioPreference).firstOrNull()
         val mergeAudio = audioOnly.filter { soundFitsMp4(it) }
@@ -125,7 +129,7 @@ object FormatSelector {
         val webmSound = audioOnly.filter { soundFitsWebm(it) }
             .sortedWith(byAudioPreference).firstOrNull()
 
-        val choices = media.formats
+        val choices = playable
             .filter { it.hasVideo && !it.isAudioOnly }
             .mapNotNull { format -> format.quality?.let { quality -> quality to format } }
             .groupBy({ (quality, _) -> quality }, { (_, format) -> format })
@@ -137,7 +141,7 @@ object FormatSelector {
             // A bare link to a video file or unsized stream has no picture size to name a quality by.
             // Prefer a complete direct file (or a silent direct video when the lookup has no sound at all),
             // then a savable stream with sound, keeping an unsavable stream with sound as a last resort.
-            val unsizedFile = media.formats
+            val unsizedFile = playable
                 .filter {
                     val directVideo = it.isCompleteFile || (!hasAnyAudio && it.isDirectFile && it.hasVideo)
                     directVideo && it.quality == null && !it.isAudioOnly
@@ -145,7 +149,7 @@ object FormatSelector {
                 .sortedWith(byPreference)
                 .firstOrNull()
             val unsizedStream = if (unsizedFile == null) {
-                val unsizedStreams = media.formats
+                val unsizedStreams = playable
                     .filter { !it.isDirectFile && it.hasAudio && it.quality == null && !it.isAudioOnly }
                 unsizedStreams.filter { it.isSavableStream }.sortedWith(byPreference).firstOrNull()
                     ?: unsizedStreams.filter { !it.isSavableStream }.sortedWith(byPreference).firstOrNull()

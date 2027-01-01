@@ -937,6 +937,141 @@ class FormatSelectorTest {
         assertTrue(FormatSelector.choices(silentManifests, canMerge = true).isEmpty())
     }
 
+    @Test
+    fun `TikTok clean H264 beats higher-bitrate bytevc2 and watermarked copies`() {
+        val tiktok = PlatformMedia.parse(
+            """{"media": {"title": "TikTok clip", "formats": [
+              {"format_id": "bytevc2_720p_1800", "url": "https://cdn.example/b2.mp4", "ext": "mp4",
+               "protocol": "https", "width": 720, "height": 1280, "vcodec": "bytevc2", "acodec": "mp4a.40.2",
+               "tbr": 1800.0, "format_note": "UNPLAYABLE", "preference": -100},
+              {"format_id": "download", "url": "https://cdn.example/wm.mp4", "ext": "mp4",
+               "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+               "tbr": 2200.0, "format_note": "watermarked", "preference": -2},
+              {"format_id": "h264_720p_1200", "url": "https://cdn.example/clean.mp4", "ext": "mp4",
+               "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+               "tbr": 1200.0, "preference": -1}
+            ]}}""",
+        )
+
+        val choices = FormatSelector.choices(tiktok, canMerge = false)
+        assertEquals(listOf("720p"), choices.map { it.label })
+        assertEquals(listOf("h264_720p_1200"), choices.map { it.file.id })
+    }
+
+    @Test
+    fun `higher-resolution bytevc2 and UNPLAYABLE tiers are excluded before grouping and firstPick`() {
+        val tiktok = PlatformMedia.parse(
+            """{"media": {"title": "TikTok HD", "formats": [
+              {"format_id": "bytevc2_1080p", "url": "https://cdn.example/b2-1080.mp4", "ext": "mp4",
+               "protocol": "https", "width": 1080, "height": 1920, "vcodec": "bytevc2.0.1", "acodec": "mp4a.40.2",
+               "tbr": 3500.0, "format_note": "UNPLAYABLE", "preference": -100},
+              {"format_id": "unplayable_1440p", "url": "https://cdn.example/u-1440.mp4", "ext": "mp4",
+               "protocol": "https", "width": 1440, "height": 2560, "vcodec": "avc1.640028", "acodec": "mp4a.40.2",
+               "tbr": 5000.0, "format_note": "1440p, unplayable"},
+              {"format_id": "h264_720p", "url": "https://cdn.example/clean-720.mp4", "ext": "mp4",
+               "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+               "tbr": 1200.0}
+            ]}}""",
+        )
+
+        val choices = FormatSelector.choices(tiktok, canMerge = true)
+        assertEquals(listOf("720p"), choices.map { it.label })
+        assertEquals(listOf("h264_720p"), choices.map { it.file.id })
+        assertEquals(0, firstPick(choices))
+    }
+
+    @Test
+    fun `YouTube clean tracks beat higher-bitrate DAMAGED tracks across direct, merged, unsized, and audio`() {
+        val direct = PlatformMedia.parse(
+            """{"media": {"title": "YT direct", "formats": [
+              {"format_id": "damaged-720", "url": "https://cdn.example/d720.mp4", "ext": "mp4",
+               "protocol": "https", "width": 1280, "height": 720, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+               "tbr": 3000.0, "format_note": "720p, DAMAGED", "preference": -10},
+              {"format_id": "clean-720", "url": "https://cdn.example/c720.mp4", "ext": "mp4",
+               "protocol": "https", "width": 1280, "height": 720, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+               "tbr": 1000.0, "format_note": "720p"}
+            ]}}""",
+        )
+        assertEquals(listOf("clean-720"), FormatSelector.choices(direct, canMerge = false).map { it.file.id })
+
+        val merged = PlatformMedia.parse(
+            """{"media": {"title": "YT merged", "formats": [
+              {"format_id": "137-damaged", "url": "https://cdn.example/v-bad.mp4", "ext": "mp4",
+               "protocol": "https", "width": 1920, "height": 1080, "vcodec": "avc1.640028", "acodec": "none",
+               "tbr": 5000.0, "format_note": "1080p, DAMAGED", "preference": -10},
+              {"format_id": "137-clean", "url": "https://cdn.example/v-ok.mp4", "ext": "mp4",
+               "protocol": "https", "width": 1920, "height": 1080, "vcodec": "avc1.640028", "acodec": "none",
+               "tbr": 2000.0, "format_note": "1080p", "preference": 0},
+              {"format_id": "140-damaged", "url": "https://cdn.example/a-bad.m4a", "ext": "m4a",
+               "protocol": "https", "vcodec": "none", "acodec": "mp4a.40.2",
+               "abr": 256.0, "format_note": "medium, DAMAGED", "preference": -10},
+              {"format_id": "140-clean", "url": "https://cdn.example/a-ok.m4a", "ext": "m4a",
+               "protocol": "https", "vcodec": "none", "acodec": "mp4a.40.2",
+               "abr": 128.0, "format_note": "medium"}
+            ]}}""",
+        )
+        val mergedChoices = FormatSelector.choices(merged, canMerge = true)
+        assertEquals(listOf("1080p", "Audio only"), mergedChoices.map { it.label })
+        assertEquals("137-clean", mergedChoices[0].file.id)
+        assertEquals("140-clean", mergedChoices[0].audioToMerge?.id)
+        assertEquals("140-clean", mergedChoices[1].file.id)
+
+        val unsized = PlatformMedia.parse(
+            """{"media": {"title": "YT unsized", "formats": [
+              {"format_id": "u-damaged", "url": "https://cdn.example/u-bad.mp4", "ext": "mp4",
+               "protocol": "https", "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+               "tbr": 2500.0, "format_note": "DAMAGED", "preference": -10},
+              {"format_id": "u-clean", "url": "https://cdn.example/u-ok.mp4", "ext": "mp4",
+               "protocol": "https", "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+               "tbr": 800.0}
+            ]}}""",
+        )
+        val unsizedChoices = FormatSelector.choices(unsized, canMerge = false)
+        assertEquals(listOf("Video"), unsizedChoices.map { it.label })
+        assertEquals(listOf("u-clean"), unsizedChoices.map { it.file.id })
+    }
+
+    @Test
+    fun `watermarked and damaged copies remain available as fallback while all-unplayable yields NO_FORMAT`() =
+        runBlocking {
+            val onlyWatermarked = PlatformMedia.parse(
+                """{"media": {"title": "Watermarked only", "formats": [
+                  {"format_id": "download", "url": "https://cdn.example/wm.mp4", "ext": "mp4",
+                   "protocol": "https", "width": 720, "height": 1280, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2",
+                   "tbr": 2200.0, "format_note": "watermarked", "preference": -2}
+                ]}}""",
+            )
+            assertEquals(listOf("download"), FormatSelector.choices(onlyWatermarked, canMerge = false).map { it.file.id })
+
+            val onlyDamaged = PlatformMedia.parse(
+                """{"media": {"title": "Damaged only", "formats": [
+                  {"format_id": "18-damaged", "url": "https://cdn.example/d.mp4", "ext": "mp4",
+                   "protocol": "https", "width": 640, "height": 360, "vcodec": "avc1.42001E", "acodec": "mp4a.40.2",
+                   "format_note": "360p, DAMAGED", "preference": -10}
+                ]}}""",
+            )
+            assertEquals(listOf("18-damaged"), FormatSelector.choices(onlyDamaged, canMerge = false).map { it.file.id })
+
+            val onlyUnplayable = PlatformMedia.parse(
+                """{"media": {"title": "Unplayable only", "webpage_url": "https://www.tiktok.com/@u/video/1", "formats": [
+                  {"format_id": "bytevc2_720p", "url": "https://cdn.example/b2.mp4", "ext": "mp4",
+                   "protocol": "https", "width": 720, "height": 1280, "vcodec": "bytevc2", "acodec": "mp4a.40.2",
+                   "format_note": "UNPLAYABLE", "preference": -100}
+                ]}}""",
+            )
+            val emptyChoices = FormatSelector.choices(onlyUnplayable, canMerge = true)
+            assertTrue(emptyChoices.isEmpty())
+            assertEquals(-1, firstPick(emptyChoices))
+
+            val links = PlatformLinks(scope = this, finder = LinkFinder { _, _ -> onlyUnplayable }, canJoin = { true })
+            links.look(onlyUnplayable.pageUrl!!, allowOther = true)
+            val state = withTimeout(5_000) {
+                links.state.first { it is LinkState.Found || it is LinkState.Failed }
+            }
+            assertTrue("expected Failed(NO_FORMAT), got $state", state is LinkState.Failed)
+            assertEquals(PlatformException.Kind.NO_FORMAT, (state as LinkState.Failed).problem.kind)
+        }
+
     // region fixtures
 
     private fun media(vararg formats: PlatformFormat, live: Boolean = false) = PlatformMedia(
