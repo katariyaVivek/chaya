@@ -159,13 +159,16 @@ fn run_listing(job: ListingJob) {
     let poller_partial = partial_path.clone();
     let poller_app = app.clone();
     let poller = std::thread::spawn(move || {
-        let mut offset = 0u64;
+        let mut from_line = 0usize;
         while !poller_finished.load(Ordering::Acquire) && !poller_cancel.load(Ordering::Acquire) {
             let mut guard = lock(&poller_seen);
-            let batch = read_new_entries(&poller_partial, &mut offset, &mut guard);
+            let read = read_new_entries(&poller_partial, from_line, &mut guard);
             drop(guard);
-            if !batch.is_empty() {
-                let _ = poller_app.emit("playlist", PlaylistEvent::Entries { run, entries: batch });
+            if let Ok((batch, next_line)) = read {
+                from_line = next_line;
+                if !batch.is_empty() {
+                    let _ = poller_app.emit("playlist", PlaylistEvent::Entries { run, entries: batch });
+                }
             }
             std::thread::sleep(Duration::from_millis(150));
         }
@@ -183,12 +186,13 @@ fn run_listing(job: ListingJob) {
     if !cancel.load(Ordering::Acquire) {
         let final_source = if list_path.is_file() { &list_path } else { &partial_path };
         if final_source.is_file() {
-            let all = read_entries_dedup(final_source);
-            let mut guard = lock(&seen);
-            let tail: Vec<PlaylistEntry> = all.into_iter().filter(|e| guard.insert(e.id.clone())).collect();
-            drop(guard);
-            if !tail.is_empty() {
-                let _ = app.emit("playlist", PlaylistEvent::Entries { run, entries: tail });
+            if let Ok(all) = read_entries_dedup(final_source) {
+                let mut guard = lock(&seen);
+                let tail: Vec<PlaylistEntry> = all.into_iter().filter(|e| guard.insert(e.id.clone())).collect();
+                drop(guard);
+                if !tail.is_empty() {
+                    let _ = app.emit("playlist", PlaylistEvent::Entries { run, entries: tail });
+                }
             }
         }
     }
@@ -290,13 +294,13 @@ pub(crate) fn deferred_resolver(app: AppHandle, engine: Engine, joins: bool) -> 
             let task_id = task.id;
             let media = tauri::async_runtime::spawn_blocking(move || engine.look_up_with_cancel(&page_url, &cancel))
                 .await
-                .unwrap_or_else(|_| {
-                    Err(chaya_core::media::Failure { kind: chaya_core::media::FailureKind::Engine, detail: None })
-                })
-                .map_err(|failure| error_from_failure(&failure))?;
+                .unwrap_or(Err(chaya_core::media::Failure {
+                    kind: chaya_core::media::FailureKind::Engine,
+                    detail: None,
+                }))
+                .map_err(|failure| error_from_failure(failure.kind))?;
 
-            let resolved =
-                resolve_video(&media, wanted, &task.page_url, &folder, |format| !format.video_only() || joins, joins)?;
+            let resolved = resolve_video(&media, wanted, &task.page_url, &folder, |_| joins, joins)?;
             if resolved.kind == Kind::Video && !resolved.chapters.is_empty() {
                 let _ = app.state::<Videos>().keep_chapters(task_id, &resolved.chapters);
             }

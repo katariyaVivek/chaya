@@ -1610,6 +1610,7 @@ mod tests {
                 account: None,
                 archive: None,
                 subtitles: new.subtitles.clone(),
+                deferred: None,
             }
         }
 

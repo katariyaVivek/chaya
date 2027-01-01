@@ -840,6 +840,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         }
     }
 

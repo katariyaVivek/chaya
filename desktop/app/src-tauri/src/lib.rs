@@ -79,8 +79,8 @@ enum RecognisedLink {
     Web {
         url: String,
     },
-    Search {
-        query: String,
+    Text {
+        text: String,
     },
 }
 
@@ -105,7 +105,7 @@ fn recognise_link_inner(text: &str) -> RecognisedLink {
         },
         Link::Account { link, site } => RecognisedLink::Account { link, site },
         Link::Web { url } => RecognisedLink::Web { url },
-        Link::Search { query } => RecognisedLink::Search { query },
+        Link::Text { text } => RecognisedLink::Text { text },
     }
 }
 
@@ -1474,6 +1474,7 @@ else:
             account: None,
             archive: None,
             subtitles: None,
+            deferred: None,
         }
     }
 
