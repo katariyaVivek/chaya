@@ -15,6 +15,7 @@ import com.chaya.app.download.AndroidNetworkMonitor
 import com.chaya.app.download.CompletionNotices
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.NetworkMonitor
+import com.chaya.app.platform.DeferredLinkResolver
 import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.EngineUpdater
 import com.chaya.app.platform.PlatformEngine
@@ -274,6 +275,7 @@ class ChayaApplication : Application() {
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
             networkMonitor = networkMonitor,
             torrents = if (TorrentDownloader.runsOn()) LibtorrentDownloader() else null,
+            deferredResolver = DeferredLinkResolver(platformEngine),
         )
         // Read any cached Android update off the main thread so a known update shows straight away.
         loadCachedAppUpdateState()

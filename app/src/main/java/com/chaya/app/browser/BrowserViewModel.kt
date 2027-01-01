@@ -13,8 +13,10 @@ import com.chaya.app.detection.MediaUrlClassifier
 import com.chaya.app.detection.PageMeta
 import com.chaya.app.detection.sniffContentType
 import com.chaya.app.diagnostics.ChayaEvent
+import com.chaya.app.download.DeferredDownloadRequest
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.download.QualityCap
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.platform.LinkState
@@ -22,6 +24,12 @@ import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PlatformException
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformLinks
+import com.chaya.app.platform.PlatformMatcher
+import com.chaya.app.platform.PlaylistKind
+import com.chaya.app.platform.PlaylistLinks
+import com.chaya.app.platform.PlaylistMatch
+import com.chaya.app.platform.PlaylistState
+import com.chaya.app.platform.PlaylistVideo
 import com.chaya.app.platform.ProfileMatch
 import com.chaya.app.platform.ProfileMatcher
 import com.chaya.app.platform.SignIn
@@ -45,6 +53,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -93,6 +102,8 @@ data class BrowserUiState(
     val thoroughScanRequest: ThoroughScanRequest? = null,
     /** The Instagram or X account the page or the pasted link is, whose posts can be saved as one ZIP. */
     val profile: ProfileMatch? = null,
+    /** A YouTube playlist or channel on the current page, whose videos can be picked and queued. */
+    val playlist: PlaylistMatch? = null,
     /** The one sheet shown over the page, or null. Change it only through this; the flags below read it. */
     val sheet: BrowserSheet? = null,
 ) {
@@ -105,6 +116,7 @@ data class BrowserUiState(
     val showMediaSheet: Boolean get() = sheet == BrowserSheet.Media
     val showLinkSheet: Boolean get() = sheet == BrowserSheet.Link
     val showProfileSheet: Boolean get() = sheet == BrowserSheet.Profile
+    val showPlaylistSheet: Boolean get() = sheet == BrowserSheet.Playlist
     val qualityPickerState: QualityPickerState? get() = (sheet as? BrowserSheet.Quality)?.picker
 }
 
@@ -112,6 +124,7 @@ class BrowserViewModel @JvmOverloads constructor(
     application: Application,
     links: PlatformLinks? = null,
     signIn: SignIn? = null,
+    playlistLinks: PlaylistLinks? = null,
 ) : AndroidViewModel(application) {
     /** The browser's sign-in on a site, offered (never used on its own) for saving an account's posts. */
     private val signIn: SignIn = signIn ?: WebViewSignIn(application)
@@ -123,8 +136,23 @@ class BrowserViewModel @JvmOverloads constructor(
     private val links: PlatformLinks =
         links ?: PlatformLinks(viewModelScope, (application as ChayaApplication).platformEngine, WebViewSignIn(application))
 
+    /** Flat-lists a YouTube playlist or channel for the picker sheet, stopping via `stop_path` on dismiss. */
+    private val playlistLinks: PlaylistLinks = playlistLinks ?: PlaylistLinks(
+        scope = viewModelScope,
+        listing = (application as ChayaApplication).platformEngine,
+        workDir = File(application.cacheDir, "playlists"),
+    )
+
     /** What is known about the video behind the current or pasted link. */
     val linkState: StateFlow<LinkState> get() = this.links.state
+
+    /** What is known about the YouTube playlist or channel currently open in the picker sheet. */
+    val playlistState: StateFlow<PlaylistState> get() = this.playlistLinks.state
+
+    private val _watchPlaylist = MutableStateFlow<PlaylistMatch?>(null)
+
+    /** Non-null when the current single-video lookup came from a `watch?v=...&list=...` link. */
+    val watchPlaylist: StateFlow<PlaylistMatch?> = _watchPlaylist.asStateFlow()
 
     private val downloadManager: DownloadManager
         get() = (getApplication<ChayaApplication>()).downloadManager
@@ -223,20 +251,35 @@ class BrowserViewModel @JvmOverloads constructor(
         _uiState.value = shown
         if (shown.homeVisible || shown.url.isEmpty()) {
             links.clear()
-            _uiState.update { it.copy(profile = null) }
+            playlistLinks.clear()
+            _watchPlaylist.value = null
+            _uiState.update { it.copy(profile = null, playlist = null) }
         } else {
             followAddress(shown.url)
         }
         return outgoing
     }
 
-    /** A page that is one video asks the engine about it; a page that is an account offers to save its posts. */
+    /** A page that is one video asks the engine about it; a playlist/channel or account offers its own sheet. */
     private fun followAddress(url: String) {
-        val isVideo = links.look(url)
-        val profile = if (isVideo) null else ProfileMatcher.match(url)
+        val playlistMatch = PlatformMatcher.matchPlaylist(url)
+        val isVideo = if (playlistMatch != null && playlistMatch.kind != PlaylistKind.WATCH_PLAYLIST) {
+            links.clear()
+            false
+        } else {
+            links.look(url)
+        }
+        _watchPlaylist.value = if (isVideo && playlistMatch?.kind == PlaylistKind.WATCH_PLAYLIST) playlistMatch else null
+        val pagePlaylist = playlistMatch?.takeIf { it.kind != PlaylistKind.WATCH_PLAYLIST }
+        val profile = if (isVideo || pagePlaylist != null) null else ProfileMatcher.match(url)
         _uiState.update { state ->
-            if (state.profile == profile) state
-            else state.copy(profile = profile, sheet = if (profile == null) state.sheet.without<BrowserSheet.Profile>() else state.sheet)
+            val sheet = when {
+                profile == null && state.sheet == BrowserSheet.Profile -> null
+                pagePlaylist == null && state.sheet == BrowserSheet.Playlist -> null
+                else -> state.sheet
+            }
+            if (state.profile == profile && state.playlist == pagePlaylist && state.sheet == sheet) state
+            else state.copy(profile = profile, playlist = pagePlaylist, sheet = sheet)
         }
     }
 
@@ -289,6 +332,8 @@ class BrowserViewModel @JvmOverloads constructor(
         pendingFallback = null
         cancelMediaVerifications()
         links.clear()
+        playlistLinks.clear()
+        _watchPlaylist.value = null
         val navigationGeneration = pageGeneration.incrementAndGet()
         _uiState.update { state ->
             state.copy(
@@ -305,6 +350,7 @@ class BrowserViewModel @JvmOverloads constructor(
                 showThoroughScan = false,
                 thoroughScanRequest = null,
                 profile = null,
+                playlist = null,
                 sheet = null,
             )
         }
@@ -758,10 +804,19 @@ class BrowserViewModel @JvmOverloads constructor(
     ): Boolean {
         val url = LINK_IN_TEXT.find(text)?.value?.trimEnd('.', ',', ')', ']', '>', '"', '\'') ?: text.trim()
         pendingFallback = null
+        val playlistMatch = PlatformMatcher.matchPlaylist(url)
+        if (playlistMatch != null && playlistMatch.kind != PlaylistKind.WATCH_PLAYLIST) {
+            _watchPlaylist.value = null
+            playlistLinks.open(playlistMatch)
+            _uiState.update { it.copy(playlist = playlistMatch, sheet = BrowserSheet.Playlist) }
+            return true
+        }
         if (links.look(url)) {
+            _watchPlaylist.value = playlistMatch?.takeIf { it.kind == PlaylistKind.WATCH_PLAYLIST }
             _uiState.update { it.copy(sheet = BrowserSheet.Link) }
             return true
         }
+        _watchPlaylist.value = null
         val profile = ProfileMatcher.match(url)
         if (profile != null) {
             _uiState.update { it.copy(profile = profile, sheet = BrowserSheet.Profile) }
@@ -818,6 +873,77 @@ class BrowserViewModel @JvmOverloads constructor(
     fun dismissLinkSheet() {
         pendingFallback = null
         _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
+    }
+
+    // ------------------------------------------------------------------ //
+    // YouTube playlist or channel picker (deferred download queue)
+    // ------------------------------------------------------------------ //
+
+    /** Opens the playlist picker for [match] (for example, switching from a `watch?v=...&list=...` single-video sheet). */
+    fun openPlaylist(match: PlaylistMatch) {
+        pendingFallback = null
+        links.clear()
+        _watchPlaylist.value = null
+        playlistLinks.open(match)
+        _uiState.update { it.copy(playlist = match, sheet = BrowserSheet.Playlist) }
+    }
+
+    /** Opens or closes the playlist picker for the current page's YouTube playlist or channel. */
+    fun togglePlaylistSheet() {
+        val current = _uiState.value
+        if (current.sheet == BrowserSheet.Playlist) {
+            dismissPlaylistSheet()
+            return
+        }
+        val match = current.playlist ?: return
+        playlistLinks.open(match)
+        _uiState.update { it.copy(sheet = BrowserSheet.Playlist) }
+    }
+
+    /** Closes the playlist picker sheet and stops any running listing through its `stop_path`. */
+    fun dismissPlaylistSheet() {
+        playlistLinks.clear()
+        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Playlist>()) }
+    }
+
+    /** Retries listing the current YouTube playlist or channel. */
+    fun retryPlaylist() {
+        playlistLinks.retry()
+    }
+
+    /**
+     * Queues [videos] at [quality] for deferred per-video lookup, closes the picker sheet (stopping any ongoing
+     * listing), and invokes [onStarted] with how many videos were queued.
+     */
+    fun savePlaylistVideos(
+        videos: List<PlaylistVideo>,
+        quality: QualityCap,
+        makeSubtitles: Boolean = false,
+        onStarted: (Int) -> Unit = {},
+    ) {
+        if (videos.isEmpty()) return
+        val pipeline = if (!quality.audioOnly && makeSubtitles) {
+            SubtitlePipeline(makeSubtitles = true)
+        } else {
+            null
+        }
+        val requests = videos.map { video ->
+            DeferredDownloadRequest(
+                url = video.url,
+                title = video.title,
+                thumbnailUrl = video.thumbnailUrl,
+                quality = quality,
+                subtitlePipeline = pipeline,
+            )
+        }
+        dismissPlaylistSheet()
+        downloadManager.enqueueDeferred(requests)
+        onStarted(requests.size)
+    }
+
+    override fun onCleared() {
+        playlistLinks.clear()
+        super.onCleared()
     }
 
     /** Asks again about the current link; [useSignIn] retries with the account the browser is signed in to. */

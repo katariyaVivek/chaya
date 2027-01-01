@@ -113,12 +113,15 @@ import com.chaya.app.home.BarMiddle
 import com.chaya.app.home.ChayaBar
 import com.chaya.app.home.Saving
 import com.chaya.app.home.Place
+import com.chaya.app.download.QualityCap
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.MediaKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.platform.PlaylistState
+import com.chaya.app.platform.PlaylistVideo
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.torrent.TorrentLink
 import com.chaya.app.torrent.rememberTorrentStarter
@@ -126,6 +129,7 @@ import com.chaya.app.ui.components.AdBlockSheet
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.NotificationRationaleSheet
 import com.chaya.app.ui.components.LinkSheet
+import com.chaya.app.ui.components.PlaylistSheet
 import com.chaya.app.ui.components.ProfileSheet
 import com.chaya.app.ui.components.QualitySelectorSheet
 import com.chaya.app.ui.components.ScrollBars
@@ -265,6 +269,14 @@ fun BrowserScreen(
             }
             is AskedDownload.LinkQuality -> viewModel.downloadLink(asked.choice, asked.subtitlePipeline) { label ->
                 say(if (notificationsOn) "Downloading $label" else "Downloading (notifications off)")
+            }
+            is AskedDownload.PlaylistSelection -> viewModel.savePlaylistVideos(
+                videos = asked.videos,
+                quality = asked.quality,
+                makeSubtitles = asked.makeSubtitles,
+            ) { count ->
+                val msg = if (count == 1) "Saving 1 video" else "Saving $count videos"
+                say(if (notificationsOn) msg else "$msg (notifications off)")
             }
         }
     }
@@ -682,6 +694,21 @@ fun BrowserScreen(
         }
     }
 
+    /** Queues videos chosen in the playlist picker, asking about notifications first as a single video does. */
+    fun requestPermissionAndSavePlaylist(videos: List<PlaylistVideo>, quality: QualityCap, makeSubtitles: Boolean) {
+        if (videos.isEmpty()) return
+        val asked = AskedDownload.PlaylistSelection(videos, quality, makeSubtitles)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            viewModel.askAboutNotifications(asked)
+        } else {
+            startAsked(asked, notificationsOn = true)
+        }
+    }
+
     /** After the notification sentence: Allow asks Android, Not now downloads without notifications. */
     fun proceedFromRationale(allow: Boolean) {
         val asked = viewModel.answerNotifications() ?: return
@@ -1078,7 +1105,7 @@ fun BrowserScreen(
     }
 
     // What the page has to save, one value, for the bar's ink circle
-    val pageFind = PageFind.of(uiState.homeVisible, linkState, uiState.profile, sheetModel)
+    val pageFind = PageFind.of(uiState.homeVisible, linkState, uiState.profile, sheetModel, uiState.playlist)
 
     /** The bar under the page, and over the tab grid with Tabs lit; [newTab] is what its + does there. */
     @Composable
@@ -1099,6 +1126,7 @@ fun BrowserScreen(
                         is PageFind.Looking -> viewModel.toggleLinkSheet()
                         is PageFind.Found -> when (find.sheet) {
                             FoundSheet.LINK -> viewModel.toggleLinkSheet()
+                            FoundSheet.PLAYLIST -> viewModel.togglePlaylistSheet()
                             FoundSheet.PROFILE -> viewModel.toggleProfileSheet()
                             FoundSheet.MEDIA -> viewModel.toggleMediaSheet()
                         }
@@ -1277,6 +1305,7 @@ fun BrowserScreen(
                 )
 
                 // The video behind a link on a supported site: found, with the qualities it can be saved at.
+                val watchPlaylist by viewModel.watchPlaylist.collectAsState()
                 if (uiState.showLinkSheet && linkState !is LinkState.Idle) {
                     LinkSheet(
                         state = linkState,
@@ -1296,6 +1325,23 @@ fun BrowserScreen(
                         onOpenAiModel = {
                             viewModel.dismissLinkSheet()
                             onOpenAiModel()
+                        },
+                        watchPlaylist = watchPlaylist,
+                        onOpenPlaylist = { match -> viewModel.openPlaylist(match) },
+                    )
+                }
+
+                // A YouTube playlist or channel: videos stream in for multi-select and deferred queueing.
+                val playlistState by viewModel.playlistState.collectAsState()
+                if (uiState.showPlaylistSheet && playlistState !is PlaylistState.Idle) {
+                    PlaylistSheet(
+                        state = playlistState,
+                        onDismiss = { viewModel.dismissPlaylistSheet() },
+                        onSave = ::requestPermissionAndSavePlaylist,
+                        onRetry = { viewModel.retryPlaylist() },
+                        onOpenWebpage = { url ->
+                            viewModel.dismissPlaylistSheet()
+                            navigateToUrl(url)
                         },
                     )
                 }
@@ -1387,6 +1433,8 @@ fun BrowserScreen(
                             is AskedDownload.LinkQuality ->
                                 (linkState as? LinkState.Found)?.let { "${it.media.title} (${asked.choice.label})" }
                                     ?: asked.choice.label
+                            is AskedDownload.PlaylistSelection ->
+                                if (asked.videos.size == 1) "1 video" else "${asked.videos.size} videos"
                         },
                         onAllow = { proceedFromRationale(true) },
                         onNotNow = { proceedFromRationale(false) },

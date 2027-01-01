@@ -7,6 +7,7 @@ import com.chaya.app.ChayaApplication
 import com.chaya.app.ai.AiResult
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.platform.PlaylistMatch
 import com.chaya.app.subtitles.SubtitlePipeline
 
 /** [PlatformSheet] with the person's subtitle languages and AI service, which are the same wherever a link is looked up. */
@@ -20,6 +21,8 @@ fun LinkSheet(
     onRetryWithSignIn: () -> Unit,
     onOpenWebpage: (String) -> Unit,
     onOpenAiModel: () -> Unit,
+    watchPlaylist: PlaylistMatch? = null,
+    onOpenPlaylist: ((PlaylistMatch) -> Unit)? = null,
 ) {
     val app = LocalContext.current.applicationContext as ChayaApplication
     val subtitlePrefs = app.subtitlePipelinePreferences
@@ -42,5 +45,7 @@ fun LinkSheet(
         onRetryWithSignIn = onRetryWithSignIn,
         onOpenWebpage = onOpenWebpage,
         onSavePost = onSavePost,
+        watchPlaylist = watchPlaylist,
+        onOpenPlaylist = onOpenPlaylist,
     )
 }

@@ -3,10 +3,12 @@ package com.chaya.app.browser
 import com.chaya.app.detection.MediaSheetModel
 import com.chaya.app.home.BarAction
 import com.chaya.app.platform.LinkState
+import com.chaya.app.platform.PlaylistKind
+import com.chaya.app.platform.PlaylistMatch
 import com.chaya.app.platform.ProfileMatch
 
-/** The sheet a tap on Save opens: the video behind a site's link, an account's posts, or what the page plays. */
-internal enum class FoundSheet { LINK, PROFILE, MEDIA }
+/** The sheet a tap on Save opens: the video behind a site's link, a playlist/channel, an account's posts, or what the page plays. */
+internal enum class FoundSheet { LINK, PLAYLIST, PROFILE, MEDIA }
 
 /**
  * What the page shown has to save, as the bar's ink circle shows it. One value: a video on a site Chaya knows comes
@@ -33,13 +35,23 @@ internal sealed interface PageFind {
     }
 
     companion object {
-        fun of(startScreen: Boolean, link: LinkState, profile: ProfileMatch?, media: MediaSheetModel): PageFind {
+        fun of(
+            startScreen: Boolean,
+            link: LinkState,
+            profile: ProfileMatch?,
+            media: MediaSheetModel,
+            playlist: PlaylistMatch? = null,
+        ): PageFind {
             if (startScreen) return Nothing
             when (link) {
                 is LinkState.Looking -> return Looking(link.match.platform.displayName, link.match.lookingFor)
                 is LinkState.Answer -> return Found(link.media.title, FoundSheet.LINK)
                 is LinkState.Failed -> return Nothing
                 LinkState.Idle -> Unit
+            }
+            if (playlist != null && playlist.kind != PlaylistKind.WATCH_PLAYLIST) {
+                val label = if (playlist.kind == PlaylistKind.CHANNEL) "videos from YouTube" else "playlist from YouTube"
+                return Found(label, FoundSheet.PLAYLIST)
             }
             if (profile != null) return Found("@${profile.username}'s posts from ${profile.platform.displayName}", FoundSheet.PROFILE)
             if (media.isEmpty) return Nothing

@@ -185,7 +185,7 @@ class BrowserViewModelLinksTest {
     fun `a link that is not one supported video does not open the sheet`() {
         assertFalse(viewModel.openLink("https://example.com/video.mp4"))
         assertFalse(viewModel.openLink("just some words"))
-        assertFalse(viewModel.openLink("https://www.youtube.com/@creator"))
+        assertFalse(viewModel.openLink("https://www.youtube.com/results?search_query=music"))
 
         assertFalse(viewModel.uiState.value.showLinkSheet)
         assertTrue(asked.isEmpty())

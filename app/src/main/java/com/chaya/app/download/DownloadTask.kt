@@ -41,7 +41,12 @@ data class DownloadTask(
     val lookup: LookupSource? = null,
     /** Post-download subtitle plan chosen at paste time, persisted in Room (v9+); null when none was requested. */
     val subtitlePipeline: SubtitlePipeline? = null,
+    /** Quality cap for a deferred video whose address has not been looked up yet (v11+); cleared once resolved. */
+    val deferredQuality: QualityCap? = null,
 ) {
+    /** A video queued from a playlist or channel whose media address is looked up only when its turn comes. */
+    val isDeferred: Boolean get() = deferredQuality != null
+
     val progressFraction: Float
         get() = if (totalBytes != null && totalBytes > 0) {
             downloadedBytes.toFloat() / totalBytes

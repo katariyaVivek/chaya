@@ -113,6 +113,10 @@ class DownloadManager(
     private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
     /** Copies finished files to public storage (MediaStore); replaced in tests. */
     private val galleryExporter: GalleryExporter = MediaStoreGalleryExporter(context),
+    /** Resolves a deferred video's watch address when its turn in the queue comes; null where playlists are not offered. */
+    private val deferredResolver: DeferredResolver? = null,
+    /** How many deferred videos may resolve/download at once so playlists do not flood the network or engine. */
+    private val maxConcurrentDeferred: Int = MAX_CONCURRENT_DEFERRED,
 ) {
     /** Parent of all fire-and-forget persistence and transfer work; [drainBackgroundWork] cancels and joins it. */
     @Volatile
@@ -149,6 +153,8 @@ class DownloadManager(
         job.cancel()
         job.join()
         networkJob = null
+        deferredLookups.clear()
+        deferredSlots.clear()
         // Replace with a fresh SupervisorJob only after every child of the drained job has finished, so nothing
         // in flight during drain can spawn a surviving child while mid-test callers can still reuse the manager.
         val next = SupervisorJob()
@@ -224,6 +230,19 @@ class DownloadManager(
 
     /** In-flight post-commit gallery exports keyed by download id, so deletion cancels and cleans them up. */
     private val galleryExports = ConcurrentHashMap<Long, Job>()
+
+    /** Task ids currently holding a deferred lookup/transfer slot (bounded by [maxConcurrentDeferred]). */
+    private val deferredSlots = ConcurrentHashMap.newKeySet<Long>()
+
+    /** In-flight deferred lookup jobs keyed by download id, so pause/cancel/delete stop them promptly. */
+    private val deferredLookups = ConcurrentHashMap<Long, Job>()
+
+    /** Serializes slot selection when pumping the deferred queue. */
+    private val deferredPumpMutex = Mutex()
+
+    /** Called after a deferred lookup returns and before its resolved transfer commits; tests inject pause/cancel/delete races here. */
+    @VisibleForTesting
+    internal var beforeDeferredCommit: (Long) -> Unit = {}
 
     init {
         DownloadNotification.createChannel(context)
@@ -699,6 +718,218 @@ class DownloadManager(
     }
 
     /**
+     * Queues a batch of deferred videos (such as a playlist or channel selection). Every video is persisted in Room
+     * with its watch address and [QualityCap] before any lookup starts so restarts resume cleanly, and its media
+     * address is looked up only when its turn in the bounded queue comes.
+     */
+    fun enqueueDeferred(requests: List<DeferredDownloadRequest>) {
+        if (requests.isEmpty()) return
+        scope.launch {
+            ready.await()
+            val now = System.currentTimeMillis()
+            val tasks = requests.mapIndexed { index, req ->
+                val id = idCounter.incrementAndGet()
+                val title = req.title.trim().ifEmpty { "Video" }
+                val ext = if (req.quality.audioOnly) "m4a" else "mp4"
+                DownloadTask(
+                    id = id,
+                    url = req.url,
+                    pageUrl = req.url,
+                    fileName = sanitizeKeepingExtension("$title.$ext"),
+                    mimeType = if (req.quality.audioOnly) "audio/mp4" else "video/mp4",
+                    filePath = null,
+                    state = DownloadState.QUEUED,
+                    createdAt = now + index,
+                    updatedAt = now + index,
+                    title = title,
+                    thumbnailUrl = req.thumbnailUrl,
+                    groupKey = null,
+                    lookup = LookupSource(url = req.url, usedSignIn = false),
+                    subtitlePipeline = if (req.quality.audioOnly) null else req.subtitlePipeline,
+                    deferredQuality = req.quality,
+                )
+            }
+            rowWrites.withLock {
+                tasks.forEach { dao.insert(DownloadEntity.fromTask(it)) }
+            }
+            tasks.forEach { append(it) }
+            ensureServiceRunning()
+            pumpDeferredQueue()
+        }
+    }
+
+    /** Starts queued deferred videos up to [maxConcurrentDeferred]. */
+    private suspend fun pumpDeferredQueue() {
+        val toStart = mutableListOf<DeferredStart>()
+        deferredPumpMutex.withLock {
+            val limit = maxConcurrentDeferred.coerceAtLeast(1)
+            while (deferredSlots.size < limit) {
+                val candidate = _downloads.value.firstOrNull {
+                    it.isDeferred && it.state == DownloadState.QUEUED && it.id !in deferredSlots
+                } ?: break
+                val claimed = synchronized(lockOf(candidate.id)) {
+                    val current = find(candidate.id)
+                    val quality = current?.deferredQuality
+                    if (current == null || quality == null || current.state != DownloadState.QUEUED) {
+                        null
+                    } else {
+                        deferredSlots.add(current.id)
+                        val run = newRun(current.id)
+                        apply(
+                            current.copy(
+                                state = DownloadState.DOWNLOADING,
+                                step = DownloadStep.FindingVideo,
+                                error = null,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        )
+                        DeferredStart(current.id, run, current.url, quality, current.subtitlePipeline)
+                    }
+                }
+                if (claimed != null) toStart += claimed
+            }
+        }
+        for (start in toStart) {
+            ensureServiceRunning()
+            lateinit var job: Job
+            job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                try {
+                    resolveAndStartDeferred(start)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e is DeferredLookupException && e.unreachable) {
+                        dropped(start.id, start.run) { failRun(start.id, start.run, e) }
+                    } else {
+                        failRun(start.id, start.run, e)
+                    }
+                }
+            }
+            deferredLookups[start.id] = job
+            job.invokeOnCompletion { deferredLookups.remove(start.id, job) }
+            job.start()
+        }
+    }
+
+    private data class DeferredStart(
+        val id: Long,
+        val run: Long,
+        val url: String,
+        val quality: QualityCap,
+        val subtitlePipeline: SubtitlePipeline?,
+    )
+
+    private suspend fun resolveAndStartDeferred(start: DeferredStart) {
+        val resolver = deferredResolver
+        if (resolver == null) {
+            failRun(start.id, start.run, DeferredLookupException("Can't look up this video right now.", retryable = false))
+            return
+        }
+        // Without a connection every lookup would fail in turn and take the whole queue with it
+        if (networkMonitor?.isCurrentlyOnline() == false) return waitForNetwork(start.id, start.run)
+        val resolution = resolver.resolve(start.url, start.quality, start.subtitlePipeline)
+        beforeDeferredCommit(start.id)
+        if (!stillRunning(start.id, start.run)) return
+
+        when (resolution) {
+            is DeferredResolution.File -> {
+                val req = resolution.request
+                val copies = if (req.audioUrl != null) 2 else 1
+                val needed = (req.expectedBytes ?: 0L) * copies + MIN_FREE_BYTES_TO_START
+                if (freeBytes(saveDir) < needed) {
+                    failRun(start.id, start.run, IOException("No space left on device"))
+                    return
+                }
+                val saveFile = reserveFileName(sanitizeKeepingExtension(req.fileName))
+                try {
+                    val updated = synchronized(lockOf(start.id)) {
+                        if (!stillRunning(start.id, start.run)) return@synchronized null
+                        val current = find(start.id) ?: return@synchronized null
+                        val resolved = current.copy(
+                            url = req.url,
+                            pageUrl = req.pageUrl ?: current.pageUrl,
+                            fileName = saveFile.name,
+                            mimeType = req.mimeType,
+                            filePath = saveFile.absolutePath,
+                            totalBytes = req.expectedBytes,
+                            title = req.title.takeIf { it.isNotBlank() } ?: current.title,
+                            thumbnailUrl = req.thumbnailUrl ?: current.thumbnailUrl,
+                            qualityHeight = req.qualityHeight,
+                            requestHeaders = req.headers,
+                            audioUrl = req.audioUrl,
+                            audioRequestHeaders = req.audioHeaders,
+                            groupKey = null,
+                            lookup = req.lookup,
+                            subtitlePipeline = req.subtitlePipeline,
+                            deferredQuality = null,
+                            step = null,
+                            error = null,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        apply(resolved)
+                        resolved
+                    } ?: return
+                    persist(updated.id)
+                    synchronized(lockOf(start.id)) {
+                        if (!stillRunning(start.id, start.run)) return
+                        val live = find(start.id) ?: return
+                        keepSubtitles(live.id, req.subtitles)
+                        keepChapters(live.id, req.chapters)
+                        transfer(live)
+                    }
+                } finally {
+                    releaseReservedPath(saveFile)
+                }
+            }
+            is DeferredResolution.Stream -> {
+                val updated = synchronized(lockOf(start.id)) {
+                    if (!stillRunning(start.id, start.run)) return@synchronized null
+                    val current = find(start.id) ?: return@synchronized null
+                    val resolved = current.copy(
+                        url = resolution.media.url,
+                        pageUrl = resolution.media.pageUrl ?: current.pageUrl,
+                        fileName = resolution.media.suggestedName ?: current.fileName,
+                        mimeType = resolution.media.mimeType,
+                        filePath = null,
+                        title = resolution.media.title ?: current.title,
+                        thumbnailUrl = resolution.media.thumbnailUrl ?: current.thumbnailUrl,
+                        qualityHeight = resolution.media.qualityHeight,
+                        requestHeaders = resolution.requestHeaders,
+                        groupKey = null,
+                        lookup = resolution.lookup,
+                        subtitlePipeline = resolution.subtitlePipeline,
+                        deferredQuality = null,
+                        step = null,
+                        error = null,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                    apply(resolved)
+                    resolved
+                } ?: return
+                persist(updated.id)
+                val sd = obtainStreamDownloader(updated.usesCookieFreeStreamDownloader())
+                val fallbackUa = userAgent()
+                synchronized(lockOf(start.id)) {
+                    if (!stillRunning(start.id, start.run)) return
+                    val live = find(start.id) ?: return
+                    keepSubtitles(live.id, resolution.subtitles)
+                    keepChapters(live.id, resolution.chapters)
+                    val headers = streamHeadersFor(live, fallbackUserAgent = fallbackUa)
+                    sd.startStreamDownload(
+                        taskId = live.id,
+                        url = live.url,
+                        mimeType = live.mimeType,
+                        userAgent = headers.userAgent,
+                        referer = headers.referer,
+                        streamKeys = null,
+                        run = start.run,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * Starts a ZIP archive of many files, such as everything an account has posted: its contents are listed,
      * then fetched one by one, then packed. Like a two-file download, it works out what is left from the files
      * it has, so pause, resume and a killed app all carry on where it stopped.
@@ -786,6 +1017,7 @@ class DownloadManager(
     private fun pauseDownloadNow(id: Long) {
         val before = find(id) ?: return
         if (before.state != DownloadState.DOWNLOADING &&
+            before.state != DownloadState.QUEUED &&
             before.state != DownloadState.WAITING_FOR_NETWORK &&
             before.state != DownloadState.PAUSED
         ) return
@@ -795,12 +1027,16 @@ class DownloadManager(
         // overwrite a newer run.
         val (t, stopRun) = synchronized(lockOf(id)) {
             val current = find(id) ?: return@synchronized null
-            if (current.state != DownloadState.DOWNLOADING && current.state != DownloadState.WAITING_FOR_NETWORK) {
+            if (current.state != DownloadState.DOWNLOADING &&
+                current.state != DownloadState.QUEUED &&
+                current.state != DownloadState.WAITING_FOR_NETWORK
+            ) {
                 // Bump the run even if already PAUSED so an earlier resume still awaiting pre-flight checks aborts.
                 if (current.state == DownloadState.PAUSED) newRun(id)
                 return@synchronized null
             }
             val stopRun = newRun(id)
+            deferredLookups.remove(id)?.cancel()
             archiveListFreshness.remove(id)
             archiveDeferredRefusals.remove(id)
             val paused = current.copy(
@@ -812,7 +1048,9 @@ class DownloadManager(
             paused to stopRun
         } ?: return
 
-        if (t.isTorrent) {
+        if (t.isDeferred) {
+            scope.launch { persist(id) }
+        } else if (t.isTorrent) {
             torrents?.stop(id)
             scope.launch { persist(id) }
         } else if (t.isArchive) {
@@ -886,7 +1124,27 @@ class DownloadManager(
             }
             if (!checkStorageForResume(t, startRun, onlyIfWaiting = onlyIfWaiting)) return@launch
 
-            if (t.isTorrent) {
+            if (t.isDeferred) {
+                beforeResumeTakes(id)
+                val queued = synchronized(lockOf(id)) {
+                    if (runOf(id) != startRun) return@synchronized false
+                    val current = find(id)?.takeIf { it.isDeferred && canTake(it) } ?: return@synchronized false
+                    newRun(id)
+                    apply(
+                        current.copy(
+                            state = DownloadState.QUEUED,
+                            error = null,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    )
+                    true
+                }
+                if (queued) {
+                    persist(id)
+                    ensureServiceRunning()
+                    pumpDeferredQueue()
+                }
+            } else if (t.isTorrent) {
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
@@ -1014,6 +1272,7 @@ class DownloadManager(
             val current = find(id) ?: return@synchronized null
             if (!current.state.isUnderway) return@synchronized null
             newRun(id)
+            deferredLookups.remove(id)?.cancel()
             archiveListFreshness.remove(id)
             archiveDeferredRefusals.remove(id)
             val cancelled = current.copy(
@@ -1024,7 +1283,9 @@ class DownloadManager(
             apply(cancelled)
             cancelled
         } ?: return
-        if (t.isArchive) {
+        if (t.isDeferred) {
+            // Lookup job was cancelled and slot released via apply(); nothing else to stop.
+        } else if (t.isArchive) {
             stopArchive(t)
         } else if (t.isTorrent) {
             torrents?.stop(id)
@@ -1187,6 +1448,10 @@ class DownloadManager(
             }
             trackSets.merge(id, 1L, Long::plus)
             newRun(id)
+            deferredLookups.remove(id)?.cancel()
+            if (deferredSlots.remove(id)) {
+                scope.launch { pumpDeferredQueue() }
+            }
             refreshedRuns.remove(id)
             archiveFailures.remove(id)
             archiveListFreshness.remove(id)
@@ -3358,6 +3623,7 @@ class DownloadManager(
         is DownloadStep.FetchingFiles -> !step.packing
         is DownloadStep.FromPeople -> true
         is DownloadStep.FindingPosts,
+        DownloadStep.FindingVideo,
         DownloadStep.FindingPeople,
         DownloadStep.Joining,
         is DownloadStep.SavingAsMp4 -> false
@@ -3378,6 +3644,9 @@ class DownloadManager(
             else -> changed
         }
         _downloads.update { list -> list.map { if (it.id == task.id) task else it } }
+        if (!running && deferredSlots.remove(task.id)) {
+            scope.launch { pumpDeferredQueue() }
+        }
         if (previous != null && previous != task.state) {
             eventLog?.record(
                 ChayaEvent.DownloadStateChanged(task.id, previous.name, task.state.name)
@@ -3716,6 +3985,8 @@ class DownloadManager(
     }
 
     companion object {
+        /** Maximum number of deferred playlist/channel videos resolving or downloading concurrently. */
+        const val MAX_CONCURRENT_DEFERRED = 2
         /** Refuse (re)starts below this much free space; transfers need headroom. */
         const val MIN_FREE_BYTES_TO_START = 50L * 1024 * 1024
 
