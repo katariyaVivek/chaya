@@ -895,12 +895,32 @@ fun PlaylistSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        PlaylistSheetContent(
-            state = state,
-            onSave = onSave,
-            onRetry = onRetry,
-            onOpenWebpage = onOpenWebpage,
-        )
+        when (state) {
+            PlaylistState.Idle -> Unit
+            is PlaylistState.Listing -> PlaylistPickerBody(
+                match = state.match,
+                title = state.title,
+                videos = state.videos,
+                skipped = state.skipped,
+                listing = true,
+                onSave = onSave,
+                onOpenWebpage = onOpenWebpage,
+            )
+            is PlaylistState.Ready -> PlaylistPickerBody(
+                match = state.match,
+                title = state.title,
+                videos = state.videos,
+                skipped = state.skipped,
+                listing = false,
+                onSave = onSave,
+                onOpenWebpage = onOpenWebpage,
+            )
+            is PlaylistState.Failed -> PlaylistFailedBody(
+                state = state,
+                onRetry = onRetry,
+                onOpenWebpage = onOpenWebpage,
+            )
+        }
     }
 }
 
