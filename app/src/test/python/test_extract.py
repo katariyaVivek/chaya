@@ -115,6 +115,43 @@ def test_only_what_the_app_needs_is_kept():
     json.dumps(shaped)  # must be plain data all the way down
 
 
+def test_format_preference_is_forwarded_preserving_negative_values_and_none():
+    shaped = engine._shape({
+        'id': 'pref-1',
+        'title': 'Preference test',
+        'formats': [
+            {'format_id': 'bytevc2', 'url': 'https://cdn.example/b2.mp4', 'ext': 'mp4',
+             'vcodec': 'bytevc2', 'format_note': 'UNPLAYABLE', 'preference': -100},
+            {'format_id': 'damaged', 'url': 'https://cdn.example/d.mp4', 'ext': 'mp4',
+             'vcodec': 'avc1.64001f', 'format_note': '720p, DAMAGED', 'preference': -10},
+            {'format_id': 'watermarked', 'url': 'https://cdn.example/wm.mp4', 'ext': 'mp4',
+             'vcodec': 'avc1.64001f', 'preference': -2},
+            {'format_id': 'clean', 'url': 'https://cdn.example/clean.mp4', 'ext': 'mp4',
+             'vcodec': 'avc1.64001f', 'preference': 0},
+            {'format_id': 'unset', 'url': 'https://cdn.example/unset.mp4', 'ext': 'mp4',
+             'vcodec': 'avc1.64001f'},
+        ],
+    })
+
+    by_id = {f['format_id']: f for f in shaped['formats']}
+    assert by_id['bytevc2']['preference'] == -100
+    assert by_id['damaged']['preference'] == -10
+    assert by_id['watermarked']['preference'] == -2
+    assert by_id['clean']['preference'] == 0
+    assert 'preference' in by_id['unset'] and by_id['unset']['preference'] is None
+
+    single_with_pref = engine._shape({
+        'id': 'single-1', 'title': 'Single', 'url': 'https://cdn.example/single.mp4', 'ext': 'mp4', 'preference': -2,
+    })
+    assert single_with_pref['formats'][0]['preference'] == -2
+
+    single_without_pref = engine._shape({
+        'id': 'single-2', 'title': 'Single', 'url': 'https://cdn.example/single2.mp4', 'ext': 'mp4',
+    })
+    assert 'preference' in single_without_pref['formats'][0] and single_without_pref['formats'][0]['preference'] is None
+    json.dumps(shaped)
+
+
 def test_a_dash_formats_pieces_are_listed_only_when_asked_for():
     info = {
         'title': 'A video',
