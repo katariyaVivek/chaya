@@ -8,6 +8,7 @@ import com.chaya.app.library.LibraryItem
 import com.chaya.app.library.libraryItems
 import com.chaya.app.subtitles.SubtitlePipeline
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -74,6 +75,7 @@ class DownloadManagerDeferredTest {
     private fun newManager(
         resolver: DeferredResolver,
         maxConcurrentDeferred: Int = 2,
+        networkMonitor: NetworkMonitor? = null,
     ): DownloadManager = DownloadManager(
         context = context,
         dao = dao,
@@ -81,6 +83,7 @@ class DownloadManagerDeferredTest {
             override suspend fun export(file: File, displayName: String, mimeType: String): String? = null
             override fun delete(uri: String) {}
         },
+        networkMonitor = networkMonitor,
         deferredResolver = resolver,
         maxConcurrentDeferred = maxConcurrentDeferred,
     ).also { managers += it }
@@ -386,5 +389,82 @@ class DownloadManagerDeferredTest {
         }
         assertNotEquals(bothDone[0].fileName, bothDone[1].fileName)
         assertNotEquals(bothDone[0].filePath, bothDone[1].filePath)
+    }
+
+    private class FakeNetworkMonitor(online: Boolean) : NetworkMonitor {
+        override val isOnline = MutableStateFlow(online)
+    }
+
+    private fun threeVideos() = (1..3).map {
+        DeferredDownloadRequest("https://www.youtube.com/watch?v=net$it", "Video $it", quality = QualityCap.UP_TO_1080P)
+    }
+
+    @Test
+    fun `videos queued offline wait without a lookup and are saved when the connection returns`() = runBlocking {
+        val lookups = AtomicInteger(0)
+        val monitor = FakeNetworkMonitor(online = false)
+        val manager = newManager(
+            networkMonitor = monitor,
+            resolver = DeferredResolver { url, _, _ ->
+                lookups.incrementAndGet()
+                fileResolution(url, "Video", "${url.substringAfterLast('=')}.mp4")
+            },
+        )
+        manager.restore()
+        manager.enqueueDeferred(threeVideos())
+
+        withTimeout(5_000) {
+            manager.downloads.first { l -> l.size == 3 && l.all { it.state == DownloadState.WAITING_FOR_NETWORK } }
+        }
+        assertEquals(0, lookups.get())
+
+        monitor.isOnline.value = true
+        withTimeout(10_000) {
+            manager.downloads.first { l -> l.all { it.state == DownloadState.COMPLETED } }
+        }
+        assertEquals(3, lookups.get())
+    }
+
+    @Test
+    fun `a connection lost during a lookup leaves the whole playlist waiting, not failed`() = runBlocking {
+        val monitor = FakeNetworkMonitor(online = true)
+        val manager = newManager(
+            maxConcurrentDeferred = 1,
+            networkMonitor = monitor,
+            resolver = DeferredResolver { url, _, _ ->
+                if (monitor.isOnline.compareAndSet(expect = true, update = false)) {
+                    throw DeferredLookupException("Couldn't reach the site.", unreachable = true)
+                }
+                fileResolution(url, "Video", "${url.substringAfterLast('=')}.mp4")
+            },
+        )
+        manager.restore()
+        manager.enqueueDeferred(threeVideos())
+
+        val settled = withTimeout(10_000) {
+            manager.downloads.first { l ->
+                l.size == 3 && l.none { it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING }
+            }
+        }
+        assertEquals(List(3) { DownloadState.WAITING_FOR_NETWORK }, settled.map { it.state })
+        assertTrue(settled.all { it.isDeferred })
+    }
+
+    @Test
+    fun `a site that cannot be reached while the phone is online fails with its reason`() = runBlocking {
+        val manager = newManager(
+            networkMonitor = FakeNetworkMonitor(online = true),
+            resolver = DeferredResolver { _, _, _ ->
+                throw DeferredLookupException("Couldn't reach the site.", unreachable = true)
+            },
+        )
+        manager.restore()
+        manager.enqueueDeferred(threeVideos().take(1))
+
+        val failed = withTimeout(10_000) {
+            manager.downloads.first { l -> l.singleOrNull()?.state == DownloadState.FAILED }
+        }.single()
+        assertEquals("Couldn't reach the site.", failed.error?.userMessage)
+        assertTrue(failed.canTryAgain)
     }
 }

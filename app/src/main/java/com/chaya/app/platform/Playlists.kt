@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -181,13 +182,9 @@ class PlaylistLinks(
                     val added = readNewEntries(partialFile, readLines, streamed)
                     if (added > 0) {
                         readLines += added
-                        if (ticket.get() == mine) {
-                            _state.value = PlaylistState.Listing(
-                                match = match,
-                                title = null,
-                                videos = streamed.toList(),
-                            )
-                        }
+                        // Only while it is still listing: a last read that ends late must not replace the result
+                        val soFar = PlaylistState.Listing(match = match, videos = streamed.onePerVideo())
+                        _state.update { if (ticket.get() == mine && it is PlaylistState.Listing) soFar else it }
                     }
                     delay(pollIntervalMs)
                 }
@@ -211,7 +208,7 @@ class PlaylistLinks(
                         partialFile.exists() -> partialFile
                         else -> null
                     }
-                    if (source != null) readAllEntries(source) else streamed.toList()
+                    (if (source != null) readAllEntries(source) else streamed).onePerVideo()
                 }
                 if (ticket.get() != mine) return@launch
                 if (finalVideos.isEmpty()) {
@@ -274,6 +271,9 @@ class PlaylistLinks(
         running?.cancel()
         running = null
     }
+
+    /** A playlist may hold the same video more than once. It is shown, chosen and saved once (rows are keyed by id). */
+    private fun List<PlaylistVideo>.onePerVideo(): List<PlaylistVideo> = distinctBy { it.id }
 
     private data class Summary(
         val stopped: Boolean = false,
@@ -352,6 +352,7 @@ class DeferredLinkResolver(
             throw DeferredLookupException(
                 message = e.message ?: e.kind.message,
                 retryable = e.kind.isDeferredRetryable(),
+                unreachable = e.kind == PlatformException.Kind.NETWORK,
                 cause = e,
             )
         }

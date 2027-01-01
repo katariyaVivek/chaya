@@ -11,7 +11,8 @@ package com.chaya.app.download
  *    └──► CANCELLED   FAILED   COMPLETED ──► DOWNLOADING (Save as MP4, for a stream kept in the cache)
  * ```
  *
- * New tasks start at DOWNLOADING; QUEUED is the default of a task and a stored row, never set on its way.
+ * New tasks start at DOWNLOADING, except a video chosen from a playlist or channel: it is QUEUED until its turn to
+ * be looked up comes, and again when it is resumed before that ([DownloadTask.isDeferred]).
  * A task the app was killed during comes back PAUSED ([DownloadManager.restore]). What a DOWNLOADING
  * task is doing inside (a picture, its sound, the join, an archive's list, saving as MP4) is worked out
  * from its files, and shown on its card as [DownloadTask.step], never stored here.

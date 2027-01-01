@@ -137,6 +137,41 @@ class PlaylistsTest {
     }
 
     @Test
+    fun `a video that is in the playlist twice is listed once, while listing and when done`() = runBlocking {
+        val dir = Files.createTempDirectory("chaya-pl-twice").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val allowFinish = CompletableDeferred<Unit>()
+        fun line(id: String) = """{"id":"$id","title":"Video $id","duration":65,"thumbnail":null}""" + "\n"
+        try {
+            val listing = PlaylistListing { _, out, _ ->
+                val partial = File("${out.absolutePath}.partial")
+                // Moved into place whole, so the first read sees all three lines
+                File(dir, "lines").apply { writeText(line("vid1") + line("vid2") + line("vid1")) }.renameTo(partial)
+                allowFinish.await()
+                partial.renameTo(out)
+                """{"count":3,"skipped":0,"title":"My Mix"}"""
+            }
+            val match = PlatformMatcher.matchPlaylist("https://www.youtube.com/playlist?list=PLtwice123")!!
+            val controller = PlaylistLinks(scope, listing, dir, pollIntervalMs = 15L)
+            controller.open(match)
+
+            val streamed = withTimeout(3_000) {
+                controller.state.first { it is PlaylistState.Listing && it.videos.isNotEmpty() }
+            } as PlaylistState.Listing
+            assertEquals(listOf("vid1", "vid2"), streamed.videos.map { it.id })
+
+            allowFinish.complete(Unit)
+            val ready = withTimeout(3_000) {
+                controller.state.first { it is PlaylistState.Ready }
+            } as PlaylistState.Ready
+            assertEquals(listOf("vid1", "vid2"), ready.videos.map { it.id })
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `PlaylistLinks clear creates stop_path and stops active listing`() = runBlocking {
         val dir = Files.createTempDirectory("chaya-pl-stop").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -251,11 +286,13 @@ class PlaylistsTest {
             DeferredLinkResolver(privateFinder).resolve("https://www.youtube.com/watch?v=priv", QualityCap.BEST, null)
         }.exceptionOrNull() as DeferredLookupException
         assertFalse(privateErr.retryable)
+        assertFalse(privateErr.unreachable)
         assertEquals(PlatformException.Kind.PRIVATE.message, privateErr.message)
 
         val networkErr = runCatching {
             DeferredLinkResolver(networkFinder).resolve("https://www.youtube.com/watch?v=net", QualityCap.BEST, null)
         }.exceptionOrNull() as DeferredLookupException
         assertTrue(networkErr.retryable)
+        assertTrue(networkErr.unreachable)
     }
 }

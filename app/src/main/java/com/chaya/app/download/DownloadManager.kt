@@ -798,7 +798,11 @@ class DownloadManager(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    failRun(start.id, start.run, e)
+                    if (e is DeferredLookupException && e.unreachable) {
+                        dropped(start.id, start.run) { failRun(start.id, start.run, e) }
+                    } else {
+                        failRun(start.id, start.run, e)
+                    }
                 }
             }
             deferredLookups[start.id] = job
@@ -821,6 +825,8 @@ class DownloadManager(
             failRun(start.id, start.run, DeferredLookupException("Can't look up this video right now.", retryable = false))
             return
         }
+        // Without a connection every lookup would fail in turn and take the whole queue with it
+        if (networkMonitor?.isCurrentlyOnline() == false) return waitForNetwork(start.id, start.run)
         val resolution = resolver.resolve(start.url, start.quality, start.subtitlePipeline)
         beforeDeferredCommit(start.id)
         if (!stillRunning(start.id, start.run)) return

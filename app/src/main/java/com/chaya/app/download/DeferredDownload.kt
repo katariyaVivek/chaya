@@ -65,5 +65,7 @@ fun interface DeferredResolver {
 class DeferredLookupException(
     message: String,
     val retryable: Boolean = true,
+    /** The site could not be reached. If the phone is offline the video waits for the connection instead of failing. */
+    val unreachable: Boolean = false,
     cause: Throwable? = null,
 ) : IOException(message, cause)
