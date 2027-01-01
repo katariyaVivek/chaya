@@ -24,7 +24,7 @@ class FakeYdl:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def extract_info(self, url, download=False):
+    def extract_info(self, url, download=False, ie_key=None, process=True):
         if self._seen is not None:
             self._seen['urls'].append((url, download))
         if self._error is not None:
@@ -270,4 +270,64 @@ def test_non_youtube_url_is_rejected_as_unsupported_without_calling_yt_dlp(tmp_p
 
     assert summary['error']['kind'] == 'unsupported'
     assert seen == {}
+    assert not out.exists()
+
+
+def _list_with_yt_dlp(tmp_path, monkeypatch, url, read):
+    """Lists [url] with yt-dlp itself; [read] stands in for its reading of a playlist page, so nothing is fetched."""
+    from yt_dlp.extractor.youtube import YoutubeIE, YoutubeTabIE
+
+    def no_video(self, url):
+        raise AssertionError(f'a single video was looked up: {url}')
+
+    monkeypatch.setattr(YoutubeTabIE, '_real_extract', lambda self, address: read(self, address))
+    monkeypatch.setattr(YoutubeIE, '_real_extract', no_video)
+    out, stop = tmp_path / 'playlist.jsonl', tmp_path / 'stop'
+    return json.loads(playlists.list_playlist(url, str(tmp_path), str(out), str(stop))), out
+
+
+def test_yt_dlp_hands_over_entries_one_at_a_time_so_a_long_list_can_be_stopped(tmp_path, monkeypatch):
+    partial, read_so_far, pulled = tmp_path / 'playlist.jsonl.partial', [], []
+
+    def read(ie, _url):
+        def entries():
+            for number in range(1, 6):
+                pulled.append(number)
+                if number == 2:
+                    read_so_far.append(partial.read_text(encoding='utf-8') if partial.exists() else None)
+                    (tmp_path / 'stop').write_text('', encoding='utf-8')
+                yield ie.url_result(f'https://www.youtube.com/watch?v=video00000{number}', 'Youtube',
+                                    f'video00000{number}', f'Video {number}')
+        return ie.playlist_result(entries(), 'PLlong', 'Long list')
+
+    summary, out = _list_with_yt_dlp(tmp_path, monkeypatch, 'https://www.youtube.com/playlist?list=PLlong', read)
+
+    assert summary == {'stopped': True, 'count': 1, 'skipped': 0, 'title': 'Long list'}
+    assert pulled == [1, 2]
+    assert json.loads(read_so_far[0])['id'] == 'video000001'
+    assert not out.exists()
+
+
+def test_a_short_link_with_a_playlist_lists_the_playlist(tmp_path, monkeypatch):
+    asked = []
+
+    def read(ie, url):
+        asked.append(url)
+        video = ie.url_result('https://www.youtube.com/watch?v=uWyaPkt-VOI', 'Youtube', 'uWyaPkt-VOI', 'One')
+        return ie.playlist_result([video], 'PL9D9FC436B881BA21', 'Shared list')
+
+    summary, out = _list_with_yt_dlp(
+        tmp_path, monkeypatch, 'https://youtu.be/uWyaPkt-VOI?list=PL9D9FC436B881BA21', read)
+
+    assert summary == {'count': 1, 'skipped': 0, 'title': 'Shared list'}
+    assert len(asked) == 1 and 'list=PL9D9FC436B881BA21' in asked[0]
+    assert json.loads(out.read_text(encoding='utf-8'))['id'] == 'uWyaPkt-VOI'
+
+
+def test_a_playlist_yt_dlp_gives_up_for_its_video_is_unavailable_and_the_video_is_not_looked_up(tmp_path, monkeypatch):
+    summary, out = _list_with_yt_dlp(
+        tmp_path, monkeypatch, 'https://www.youtube.com/watch?v=uWyaPkt-VOI&list=PLgone',
+        lambda ie, _url: ie.url_result('https://www.youtube.com/watch?v=uWyaPkt-VOI', 'Youtube', 'uWyaPkt-VOI'))
+
+    assert summary['error']['kind'] == 'unavailable'
     assert not out.exists()
