@@ -69,6 +69,39 @@ def test_a_profile_is_listed_with_a_sign_in_only_when_given(monkeypatch, capsys)
     assert seen == {'c': '/tmp/cookies.txt'}
 
 
+def test_playlist_lists_with_its_arguments_and_prints_the_summary(monkeypatch, capsys):
+    seen = {}
+
+    def fake_list(url, cache_dir, out_path, stop_path, ydl_factory=None):
+        seen.update(url=url, cache_dir=cache_dir, out_path=out_path, stop_path=stop_path)
+        return json.dumps({'count': 4, 'skipped': 1, 'title': 'Field notes'})
+
+    monkeypatch.setattr('chaya_engine.playlists.list_playlist', fake_list)
+
+    code = cli.main(['playlist', 'https://www.youtube.com/playlist?list=PL123', '--cache', '/cache',
+                     '--out', '/tmp/list.jsonl', '--stop', '/tmp/stop'])
+
+    assert code == 0
+    assert seen == {
+        'url': 'https://www.youtube.com/playlist?list=PL123',
+        'cache_dir': '/cache',
+        'out_path': '/tmp/list.jsonl',
+        'stop_path': '/tmp/stop',
+    }
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {
+        'count': 4, 'skipped': 1, 'title': 'Field notes',
+    }
+
+
+def test_playlist_subcommand_refuses_cookies():
+    import pytest
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main(['playlist', 'https://www.youtube.com/playlist?list=PL123', '--cache', '/c',
+                  '--out', '/o', '--stop', '/s', '--cookies', '/tmp/cookies.txt'])
+    assert exited.value.code != 0
+
+
 def test_selftest_reports_the_engines_versions(capsys):
     assert cli.main(['selftest']) == 0
 

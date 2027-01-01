@@ -7,6 +7,7 @@ Python with this module instead, and reads one line of JSON from what it prints:
                                  [--referer PAGE]
     python -I run.py selftest [--js-runtime QJS]
     python -I run.py profile SITE USERNAME --cache DIR --out LIST --stop FILE [--cookies FILE]
+    python -I run.py playlist URL --cache DIR --out LIST --stop FILE
     python -I run.py search SOURCE --cache DIR [--kind KIND] [--newest] [--site ADDRESS]... -- WORDS
     python -I run.py sites --cache DIR [--site ADDRESS]...
     python -I run.py box --cache DIR
@@ -53,6 +54,12 @@ def main(argv=None):
     profile_command.add_argument('--stop', required=True, help='a file whose appearance stops the listing')
     profile_command.add_argument('--cookies', help='a Netscape cookie file, only when the person chose a sign-in')
 
+    playlist_command = commands.add_parser('playlist', help="List a YouTube playlist or channel's videos.")
+    playlist_command.add_argument('url')
+    playlist_command.add_argument('--cache', required=True, help="yt-dlp's cache folder")
+    playlist_command.add_argument('--out', required=True, help='the list, written as LIST.partial until complete')
+    playlist_command.add_argument('--stop', required=True, help='a file whose appearance stops the listing')
+
     search_command = commands.add_parser('search', help='Find files on the internet by name.')
     search_command.add_argument('source', choices=(
         'odcrawler', 'archive', 'eyedex', 'sites', 'dailymotion', 'peertube', 'audius', 'nasa', 'fdroid', 'arxiv', 'torrents',
@@ -83,6 +90,10 @@ def main(argv=None):
         from .profiles import list_profile
 
         print(list_profile(args.site, args.username, args.cache, args.cookies, args.out, args.stop))
+    elif args.command == 'playlist':
+        from .playlists import list_playlist
+
+        print(list_playlist(args.url, args.cache, args.out, args.stop))
     elif args.command == 'search':
         from .box import here
         from .search import search

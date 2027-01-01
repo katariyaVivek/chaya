@@ -111,4 +111,43 @@ class PlatformMatcherTest {
             assertNull("matchAny() should be null for $url", PlatformMatcher.matchAny(url))
         }
     }
+
+    @Test
+    fun `shared parity fixture playlist and channel cases match without changing single-video matching`() {
+        fun kindOf(name: String): PlaylistKind = when (name) {
+            "playlist" -> PlaylistKind.PLAYLIST
+            "channel" -> PlaylistKind.CHANNEL
+            "watch_playlist" -> PlaylistKind.WATCH_PLAYLIST
+            else -> error("Unknown playlist kind '$name'")
+        }
+
+        for (case in parityFixture.objList("playlists")) {
+            val url = case.str("url")
+            val expectedKind = kindOf(case.str("kind"))
+            val expectedUrl = case.optStr("expected_url") ?: url
+            val expectedVideoId = case.optStr("video_id")
+            val match = PlatformMatcher.matchPlaylist(url)
+            assertEquals("platform of $url", platformOf(case.str("platform")), match?.platform)
+            assertEquals("kind of $url", expectedKind, match?.kind)
+            assertEquals("id of $url", case.str("id"), match?.id)
+            assertEquals("videoId of $url", expectedVideoId, match?.videoId)
+            assertEquals("url of $url", expectedUrl, match?.url)
+
+            when (expectedKind) {
+                PlaylistKind.PLAYLIST, PlaylistKind.CHANNEL -> {
+                    assertNull("match() must still return null for $url", PlatformMatcher.match(url))
+                    assertNull("matchAny() must still return null for $url", PlatformMatcher.matchAny(url))
+                }
+                PlaylistKind.WATCH_PLAYLIST -> {
+                    val single = PlatformMatcher.match(url)
+                    assertEquals("match() must still return single video for $url", expectedVideoId, single?.id)
+                    assertEquals("matchAny() must still return single video for $url", single, PlatformMatcher.matchAny(url))
+                }
+            }
+        }
+
+        for (url in parityFixture.strList("not_playlists")) {
+            assertNull("matchPlaylist() should be null for $url", PlatformMatcher.matchPlaylist(url))
+        }
+    }
 }

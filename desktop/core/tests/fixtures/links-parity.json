@@ -75,5 +75,47 @@
   "recognise_text": [
     { "input": "\u00a0not a link\u00a0", "expected_text": "not a link" },
     { "input": "\u00a0ftp://vimeo.com/123\u00a0", "expected_text": "ftp://vimeo.com/123" }
+  ],
+  "playlists": [
+    { "url": "https://www.youtube.com/playlist?list=PL123abc", "platform": "youtube", "kind": "playlist", "id": "PL123abc" },
+    { "url": "\u00a0https://m.youtube.com/playlist?list=PLmobile99\u00a0", "platform": "youtube", "kind": "playlist", "id": "PLmobile99", "expected_url": "https://m.youtube.com/playlist?list=PLmobile99" },
+    { "url": "https://music.youtube.com/playlist?list=OLAK5uy_abc", "platform": "youtube", "kind": "playlist", "id": "OLAK5uy_abc" },
+    { "url": "https://www.youtube.com/./playlist?list=PLdot1", "platform": "youtube", "kind": "playlist", "id": "PLdot1" },
+    { "url": "https://www.youtube.com/@creator", "platform": "youtube", "kind": "channel", "id": "@creator" },
+    { "url": "\u00a0https://www.youtube.com/@creator\u00a0", "platform": "youtube", "kind": "channel", "id": "@creator", "expected_url": "https://www.youtube.com/@creator" },
+    { "url": "https://www.youtube.com/@creator/videos", "platform": "youtube", "kind": "channel", "id": "@creator" },
+    { "url": "https://m.youtube.com/@creator/shorts", "platform": "youtube", "kind": "channel", "id": "@creator" },
+    { "url": "https://www.youtube.com/@creator/streams", "platform": "youtube", "kind": "channel", "id": "@creator" },
+    { "url": "https://www.youtube.com/@creator/featured", "platform": "youtube", "kind": "channel", "id": "@creator" },
+    { "url": "https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw", "platform": "youtube", "kind": "channel", "id": "channel/UC_x5XG1OV2P6uZZ5FSM9Ttw" },
+    { "url": "https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw/videos", "platform": "youtube", "kind": "channel", "id": "channel/UC_x5XG1OV2P6uZZ5FSM9Ttw" },
+    { "url": "https://youtube.com/c/SomeChannel", "platform": "youtube", "kind": "channel", "id": "c/SomeChannel" },
+    { "url": "https://www.youtube.com/c/SomeChannel/videos", "platform": "youtube", "kind": "channel", "id": "c/SomeChannel" },
+    { "url": "https://www.youtube.com/user/OldUser", "platform": "youtube", "kind": "channel", "id": "user/OldUser" },
+    { "url": "https://www.youtube.com/user/OldUser/videos", "platform": "youtube", "kind": "channel", "id": "user/OldUser" },
+    { "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLwatch1", "platform": "youtube", "kind": "watch_playlist", "id": "PLwatch1", "video_id": "dQw4w9WgXcQ" },
+    { "url": "https://www.youtube.com/watch?v=pipe123&list=a|b", "platform": "youtube", "kind": "watch_playlist", "id": "a|b", "video_id": "pipe123" },
+    { "url": "https://youtu.be/dQw4w9WgXcQ?list=PLshort1", "platform": "youtube", "kind": "watch_playlist", "id": "PLshort1", "video_id": "dQw4w9WgXcQ" }
+  ],
+  "not_playlists": [
+    "https://www.youtube.com/",
+    "https://www.youtube.com/playlist",
+    "https://www.youtube.com/playlist?list=",
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=",
+    "https://www.youtube.com/watch?list=PLonly",
+    "https://youtu.be/dQw4w9WgXcQ",
+    "https://youtu.be/?list=PLnolink",
+    "https://www.youtube.com/@",
+    "https://www.youtube.com/channel/",
+    "https://www.youtube.com/c/",
+    "https://www.youtube.com/user/",
+    "https://www.youtube.com/@creator/about",
+    "https://www.youtube.com/@creator/videos/extra",
+    "https://www.youtube.com/results?search_query=cats",
+    "https://notyoutube.com/playlist?list=PL123",
+    "https://youtube.com.evil.example/@creator",
+    "https://vimeo.com/channels/staffpicks",
+    "ftp://www.youtube.com/playlist?list=PL123"
   ]
 }
