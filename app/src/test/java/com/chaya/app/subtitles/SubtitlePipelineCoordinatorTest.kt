@@ -726,6 +726,10 @@ class SubtitlePipelineCoordinatorTest {
         // Nothing fetched -> fallback to TINY.
         assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
 
+        // TinyASR fetched -> still TINY: it hears one language, which nobody chose for this video.
+        writeSparseModel(dir, SpeechModel.TINYASR_HI_MR_UR)
+        assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+
         // Only TINY fetched -> TINY.
         writeSparseModel(dir, SpeechModel.TINY)
         assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))

@@ -26,6 +26,16 @@ class NativeCallbacksTest {
     }
 
     @Test
+    fun `every class with functions in the native code keeps its name, which those are found by`() {
+        val bridged = File("src/main/cpp").walkTopDown().filter { it.isFile && it.extension == "c" }
+            .flatMap { Regex("""Java_com_chaya_app_speech_([A-Za-z]+)_""").findAll(it.readText()).map { found -> found.groupValues[1] } }.toSet()
+        assertTrue("Whisper's and TinyASR's bridges are found: $bridged", bridged.containsAll(setOf("Whisper", "TinyAsr")))
+        val rules = File("proguard-rules.pro").readText()
+        val unkept = bridged.filter { "-keepclasseswithmembernames class com.chaya.app.speech.$it {" !in rules }
+        assertTrue("Classes R8 may rename: $unkept", unkept.isEmpty())
+    }
+
+    @Test
     fun `sherpa-onnx's classes, which its native library reads by name, are kept whole`() {
         val rules = File("proguard-rules.pro").readText()
         assertTrue("-keep class com.k2fsa.sherpa.onnx.** { *; }" in rules)

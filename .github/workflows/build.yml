@@ -138,6 +138,11 @@ jobs:
             app/build/test-results/
           if-no-files-found: ignore
 
+      # TinyASR, for Make subtitles, is Rust (app/src/main/cpp/tinyasr.cmake); GitHub's runners have Rust itself.
+      - name: Add Rust's Android targets
+        if: needs.changes.outputs.main_code == 'true'
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
       # The APK build is skipped for test-only changes: assembling proves
       # main-source compilation, which test-only diffs cannot affect. The
       # unit-test task above already compiles main sources in all cases.
@@ -230,6 +235,10 @@ jobs:
           fi
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/chaya-release.keystore"
           chmod 600 "$RUNNER_TEMP/chaya-release.keystore"
+
+      # TinyASR, for Make subtitles, is Rust (app/src/main/cpp/tinyasr.cmake); GitHub's runners have Rust itself.
+      - name: Add Rust's Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
 
       # One APK per processor type, so a phone downloads only its own (app/build.gradle.kts, chaya.abis): an APK with
       # both is about 43 MB larger. app-release.apk is the phones' (arm64); app-release-x86_64.apk is for emulators
@@ -329,6 +338,10 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/chaya-release.keystore"
           chmod 600 "$RUNNER_TEMP/chaya-release.keystore"
 
+      # TinyASR, for Make subtitles, is Rust (app/src/main/cpp/tinyasr.cmake); GitHub's runners have Rust itself.
+      - name: Add Rust's Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
       # One APK per processor type, as for a release: Chaya-Android-preview.apk for phones (arm64), and
       # Chaya-Android-preview-x86_64.apk for emulators and Intel Chromebooks.
       - name: Build the signed release APKs
@@ -394,6 +407,10 @@ jobs:
         with:
           gradle-version: '8.14.3'
           cache-read-only: false
+
+      # TinyASR, for Make subtitles, is Rust (app/src/main/cpp/tinyasr.cmake); GitHub's runners have Rust itself.
+      - name: Add Rust's Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
 
       - name: Build APKs and resolve UTP dependencies
         run: gradle assembleDebug assembleDebugAndroidTest resolveUtpDependencies --stacktrace
