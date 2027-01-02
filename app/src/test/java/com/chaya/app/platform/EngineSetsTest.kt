@@ -672,4 +672,37 @@ class EngineSetsTest {
         assertTrue(sets2.isUnitSkipped("gallery-dl", "1.33.1"))
         assertFalse(sets2.isUnitSkipped("yt-dlp", bundled.getValue("yt-dlp")))
     }
+
+    @Test
+    fun `add with a missing reused file throws, leaves state unchanged, and removes newly promoted files`() {
+        val sets = sets()
+        fetched(sets, 1, "yt-dlp" to "2026.9.1")
+        sets.activate(FakePython(bundled))
+        val stateFile = File(dir, "state.json")
+        val stateBefore = stateFile.readText()
+
+        val stagedGalleryDl = File(dir, "gallery-dl-1.33.0.zip.tmp").apply { writeText("compiled-gdl") }
+        val incomplete = EngineSets.EngineSet(
+            versions = bundled + ("yt-dlp" to "2026.9.2") + ("gallery-dl" to "1.33.0"),
+            files = mapOf(
+                "yt-dlp" to "yt-dlp-2026.9.2.zip", // missing reused file on disk
+                "gallery-dl" to "gallery-dl-1.33.0.zip",
+            ),
+            addedAt = 2,
+            status = EngineSets.Status.NEW,
+            pythonVersion = sets.pythonVersion,
+        )
+
+        var threw: Exception? = null
+        try {
+            sets.add(incomplete, mapOf("gallery-dl" to stagedGalleryDl))
+        } catch (e: java.io.IOException) {
+            threw = e
+        }
+
+        assertTrue("Expected IOException when reused file is missing", threw != null)
+        assertEquals(stateBefore, stateFile.readText())
+        assertFalse("Newly promoted file must not remain on disk", File(dir, "gallery-dl-1.33.0.zip").exists())
+        assertEquals("2026.9.1", sets.newest()!!.versions["yt-dlp"])
+    }
 }

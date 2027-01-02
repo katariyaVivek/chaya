@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 /** One of the Python packages the engine is made of: its name on PyPI and the module it is imported as. */
 data class EnginePackage(val name: String, val module: String)
@@ -114,10 +115,15 @@ class EngineSets(
             loaded = value
         }
 
+    /** Thrown by [add] when a reused file referenced by a set is missing on disk. */
+    internal class MissingSetFileException(message: String) : IOException(message)
+
     /** The set this run of the app imports, once [activate] has run; null while that is the app's copy. */
     var active: EngineSet? = null
         private set
     private var started = false
+    private var generation: Long = 0L
+    private val activeStagingDirs = HashSet<String>()
 
     private val _status by lazy { MutableStateFlow(synchronized(this) { statusOf() }) }
     val status: StateFlow<EngineStatus> get() = _status.asStateFlow()
@@ -264,9 +270,56 @@ class EngineSets(
     @Synchronized
     internal fun newest(): EngineSet? = state.sets.filter { it.status != Status.BAD && isCompatible(it) }.maxByOrNull { it.addedAt }
 
+    /** Increments whenever an existing set is marked BAD or dropped/pruned. */
+    @Synchronized
+    internal fun generation(): Long = generation
+
+    /** Creates and registers an in-flight staging directory inside [dir] that [pruned] will never delete. */
+    @Synchronized
+    internal fun createStagingDir(): File {
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw IOException("Could not create engine directory: $dir")
+        }
+        repeat(10) {
+            val name = "$STAGING_DIR_PREFIX${UUID.randomUUID()}"
+            val candidate = File(dir, name)
+            if (candidate.mkdir()) {
+                activeStagingDirs += name
+                return candidate
+            }
+        }
+        throw IOException("Could not create staging directory in $dir")
+    }
+
+    /** Deletes a staging directory and unregisters it once its attempt ends. */
+    @Synchronized
+    internal fun releaseStagingDir(stagingDir: File) {
+        stagingDir.deleteRecursively()
+        activeStagingDirs -= stagingDir.name
+    }
+
+    /** Removes crash-left staging directories and stray temp files when no staging attempt owns them. */
+    @Synchronized
+    internal fun cleanupStaleStaging() {
+        dir.listFiles()?.forEach { entry ->
+            when {
+                entry.isDirectory && entry.name.startsWith(STAGING_DIR_PREFIX) && entry.name !in activeStagingDirs ->
+                    entry.deleteRecursively()
+                entry.isFile && activeStagingDirs.isEmpty() &&
+                    (entry.name.endsWith(".zip.tmp") || entry.name.endsWith(".whl.download")) ->
+                    entry.delete()
+            }
+        }
+    }
+
     /** Adds a set fetched from PyPI; promotes any [staged] `.zip.tmp` files before pruning. */
     @Synchronized
     internal fun add(set: EngineSet, staged: Map<String, File> = emptyMap()) {
+        for ((name, fileName) in set.files) {
+            if (name !in staged && !File(dir, fileName).isFile) {
+                throw MissingSetFileException("Reused package $fileName for $name is missing")
+            }
+        }
         val promoted = ArrayList<File>(staged.size)
         try {
             for ((name, tmp) in staged) {
@@ -282,6 +335,11 @@ class EngineSets(
                     }
                 } else {
                     promoted += target
+                }
+            }
+            for ((name, fileName) in set.files) {
+                if (!File(dir, fileName).isFile) {
+                    throw MissingSetFileException("Package $fileName for $name is missing")
                 }
             }
             val stamped = if (set.pythonVersion == null) set.copy(pythonVersion = pythonVersion) else set
@@ -472,11 +530,26 @@ class EngineSets(
         val keptFiles = kept.flatMap { it.files.values }.toSet()
         (state.sets - kept.toSet()).flatMap { it.files.values }.filter { it !in keptFiles }.forEach { File(dir, it).delete() }
         dir.listFiles { f -> f.isFile && f.name.endsWith(".zip") && f.name !in keptFiles }?.forEach { it.delete() }
+        dir.listFiles { f -> f.isDirectory && f.name.startsWith(STAGING_DIR_PREFIX) && f.name !in activeStagingDirs }
+            ?.forEach { it.deleteRecursively() }
         return state.copy(sets = kept)
     }
 
+    private fun setsInvalidated(before: List<EngineSet>, after: List<EngineSet>): Boolean {
+        val afterById = after.associateBy { it.id }
+        return before.any { prev ->
+            val next = afterById[prev.id]
+            next == null || (prev.status != Status.BAD && next.status == Status.BAD)
+        }
+    }
+
     private fun update(change: (State) -> State) {
-        state = change(state)
+        val before = state
+        val after = change(before)
+        if (setsInvalidated(before.sets, after.sets)) {
+            generation++
+        }
+        state = after
         save(state)
         _status.value = statusOf()
     }
@@ -606,6 +679,7 @@ class EngineSets(
         const val FAILURES_BEFORE_FALLBACK = 2
         const val KEPT_TRUSTED = 2
         const val MAX_SKIPPED = 20
+        private const val STAGING_DIR_PREFIX = "staging-"
         private val UNIT_KEYS = listOf("yt-dlp", "gallery-dl")
         private val YT_DLP_PACKAGES = ENGINE_PACKAGES.filter { it.name == "yt-dlp" || it.name == "yt-dlp-ejs" }
 

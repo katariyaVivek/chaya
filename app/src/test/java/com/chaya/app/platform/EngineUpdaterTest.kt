@@ -1,6 +1,10 @@
 package com.chaya.app.platform
 
 import com.chaya.app.download.LocalHttpsTestHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -24,6 +28,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -1054,6 +1062,234 @@ class EngineUpdaterTest {
         assertEquals(emptyList<String>(), paths().filter { it.startsWith("/files/") })
         assertEquals(emptyList<String>(), compiled)
         assertEquals(listOf("yt-dlp-2026.9.1.zip", "yt-dlp-ejs-0.8.1.zip"), keptFiles())
+    }
+
+    @Test
+    fun `a NEW set marked BAD and pruned mid-check triggers re-plan and persists only existing zips`() = runBlocking {
+        // Day 1: fetch a NEW set containing both yt-dlp and gallery-dl (not yet activated).
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        publish("gallery-dl", "1.33.0", requires = listOf("requests>=2.11.0"))
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertEquals(EngineSets.Status.NEW, sets.newest()!!.status)
+
+        // Day 2: gallery-dl 1.33.1 is published; installedVersion triggers activate() which marks
+        // the snapshotted NEW set BAD (due to gallery-dl 1.33.0) and prunes all its zips mid-check.
+        publish("gallery-dl", "1.33.1", requires = listOf("requests>=2.11.0"))
+        requests.clear()
+        now += day
+        var activatedMidCheck = false
+        val midCheckUpdater = EngineUpdater(
+            sets = sets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { name ->
+                if (!activatedMidCheck) {
+                    activatedMidCheck = true
+                    sets.activate(runtimeWithFailures { versions ->
+                        if (versions["gallery-dl"] == "1.33.0") setOf("gallery-dl") else emptySet()
+                    })
+                }
+                installed[name]
+            },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        val outcome = midCheckUpdater.check()
+
+        assertTrue(activatedMidCheck)
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, outcome)
+        val persisted = sets.newest()!!
+        assertEquals("2026.9.1", persisted.versions["yt-dlp"])
+        assertEquals("0.8.1", persisted.versions["yt-dlp-ejs"])
+        assertEquals("1.33.1", persisted.versions["gallery-dl"])
+        for ((pkg, fileName) in persisted.files) {
+            assertTrue("Persisted file $fileName for $pkg must exist on disk", File(dir, fileName).isFile)
+        }
+        assertEquals(1, paths().count { it == "/pypi/gallery-dl/1.33.1/json" })
+    }
+
+    @Test
+    fun `overlapping updateIfDue and check calls serialize without collisions and waiting updateIfDue returns NOT_DUE`() = runBlocking {
+        publish("gallery-dl", "1.33.0")
+        val enteredCompile = CountDownLatch(1)
+        val releaseCompile = CountDownLatch(1)
+        val compileCalls = AtomicInteger(0)
+        val inCompile = AtomicInteger(0)
+        val maxConcurrent = AtomicInteger(0)
+
+        val u = EngineUpdater(
+            sets = sets,
+            compile = { wheel, out, _ ->
+                val active = inCompile.incrementAndGet()
+                maxConcurrent.accumulateAndGet(active, ::maxOf)
+                try {
+                    if (compileCalls.incrementAndGet() == 1) {
+                        enteredCompile.countDown()
+                        assertTrue(releaseCompile.await(5, TimeUnit.SECONDS))
+                    }
+                    wheel.copyTo(out, overwrite = true)
+                } finally {
+                    inCompile.decrementAndGet()
+                }
+            },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        val first = async(Dispatchers.Default) { u.updateIfDue() }
+        assertTrue("First updateIfDue should reach compile", enteredCompile.await(5, TimeUnit.SECONDS))
+
+        val checkedAtWhenSecondReturned = AtomicLong(-1L)
+        val secondEntered = CountDownLatch(1)
+        val overlappingCheck = async(Dispatchers.Default) { u.check() }
+        val secondUpdateIfDue = async(Dispatchers.Default) {
+            secondEntered.countDown()
+            u.updateIfDue().also { checkedAtWhenSecondReturned.set(sets.checkedAt()) }
+        }
+        assertTrue(secondEntered.await(5, TimeUnit.SECONDS))
+
+        releaseCompile.countDown()
+
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, first.await())
+        assertEquals(EngineUpdater.Outcome.UP_TO_DATE, overlappingCheck.await())
+        assertEquals(EngineUpdater.Outcome.NOT_DUE, secondUpdateIfDue.await())
+        assertEquals("Waiting updateIfDue must not return before first check finishes", now, checkedAtWhenSecondReturned.get())
+        assertEquals("Calls must serialize so compile never runs concurrently", 1, maxConcurrent.get())
+        assertEquals(listOf("gallery-dl-1.33.0.zip"), keptFiles())
+    }
+
+    @Test
+    fun `mid-check activate pruning a fallback unit recovers via re-plan instead of returning FAILED`() = runBlocking {
+        // Day 1: fetch a NEW set with gallery-dl 1.33.0 (not yet activated).
+        publish("gallery-dl", "1.33.0", requires = listOf("requests>=2.11.0"))
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertEquals(EngineSets.Status.NEW, sets.newest()!!.status)
+
+        // Day 2: gallery-dl 1.33.1 requires a newer requests version (so it will be Refused and fall back
+        // to the snapshotted gallery-dl 1.33.0), while installedVersion triggers activate() which marks
+        // gallery-dl 1.33.0 BAD and deletes its zip mid-check.
+        publish("gallery-dl", "1.33.1", requires = listOf("requests>=2.99.0"))
+        now += day
+        var activated = false
+        val midCheckUpdater = EngineUpdater(
+            sets = sets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { name ->
+                if (!activated) {
+                    activated = true
+                    sets.activate(brokenPython)
+                }
+                installed[name]
+            },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        val outcome = midCheckUpdater.check()
+
+        assertTrue(activated)
+        assertEquals(EngineUpdater.Outcome.REFUSED, outcome)
+        assertNull(sets.newest())
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    @Test
+    fun `a check cancelled part-way releases the lock and deletes its temporary files`() = runBlocking {
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        publish("gallery-dl", "1.33.0")
+
+        val enteredSecondCompile = CountDownLatch(1)
+        val releaseSecondCompile = CountDownLatch(1)
+        val compileCount = AtomicInteger(0)
+
+        val u = EngineUpdater(
+            sets = sets,
+            compile = { wheel, out, _ ->
+                if (compileCount.incrementAndGet() == 2) {
+                    enteredSecondCompile.countDown()
+                    assertTrue(releaseSecondCompile.await(5, TimeUnit.SECONDS))
+                }
+                wheel.copyTo(out, overwrite = true)
+            },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        var caughtCancellation = false
+        val job = launch(Dispatchers.Default) {
+            try {
+                u.check()
+            } catch (_: CancellationException) {
+                caughtCancellation = true
+            }
+        }
+        assertTrue(enteredSecondCompile.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        releaseSecondCompile.countDown()
+        job.join()
+
+        assertTrue("Cancelled check must propagate CancellationException", caughtCancellation)
+        assertNull("Cancelled check must not persist a set", sets.newest())
+        assertEquals("Cancelled check must delete all temp files", emptyList<String>(), keptFiles())
+
+        // Lock must have been released so a subsequent check succeeds immediately.
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, u.check())
+        assertEquals("2026.9.1", sets.newest()!!.versions["yt-dlp"])
+        assertEquals("1.33.0", sets.newest()!!.versions["gallery-dl"])
+    }
+
+    @Test
+    fun `crash-left temporary files are cleaned up while in-flight temporary files are never pruned`() = runBlocking {
+        publish("gallery-dl", "1.33.0")
+        val crashedTmp = File(dir, "yt-dlp-2026.9.0.zip.tmp").apply { writeText("crashed") }
+        val crashedDownload = File(dir, "yt-dlp-2026.9.0.whl.download").apply { writeText("crashed") }
+        val crashedDir = File(dir, "staging-crashed").apply {
+            mkdirs()
+            File(this, "yt-dlp-2026.9.0.zip.tmp").writeText("crashed")
+        }
+
+        var prunedDuringCompile = false
+        val u = EngineUpdater(
+            sets = sets,
+            compile = { wheel, out, _ ->
+                // Simulate a concurrent activate()/pruneSuperseded() while staging is in flight.
+                sets.pruneSuperseded()
+                prunedDuringCompile = true
+                assertTrue("In-flight wheel temp file must not be pruned", wheel.isFile)
+                wheel.copyTo(out, overwrite = true)
+                sets.pruneSuperseded()
+                assertTrue("In-flight compiled temp file must not be pruned", out.isFile)
+            },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, u.check())
+        assertTrue(prunedDuringCompile)
+        assertFalse("Crash-left .zip.tmp must be cleaned up", crashedTmp.exists())
+        assertFalse("Crash-left .whl.download must be cleaned up", crashedDownload.exists())
+        assertFalse("Crash-left staging directory must be cleaned up", crashedDir.exists())
+        assertEquals(listOf("gallery-dl-1.33.0.zip"), keptFiles())
     }
 
     private companion object {

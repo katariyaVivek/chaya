@@ -1,6 +1,11 @@
 package com.chaya.app.platform
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -55,6 +60,7 @@ class EngineUpdater(
 
     private val pypiHosts: Set<String> = setOf(pypi.host.lowercase(Locale.ROOT))
     private val allowedWheelHosts: Set<String> = wheelHosts.map { it.lowercase(Locale.ROOT) }.toSet()
+    private val checkLock = Mutex()
 
     init {
         require(!requireHttps || pypi.isHttps) { "PyPI URL must use HTTPS" }
@@ -63,6 +69,9 @@ class EngineUpdater(
 
     /** A release PyPI offers that Chaya will not use; remembered, so it is not fetched again. */
     private class Refused(message: String) : Exception(message)
+
+    /** Signals that [EngineSets] changed mid-check so planning should restart once from live state. */
+    private class StaleEngineState(message: String) : IOException(message)
 
     private data class ValidatedWheel(val url: HttpUrl, val sha256: String)
 
@@ -92,132 +101,169 @@ class EngineUpdater(
         return now - sets.checkedAt() >= CHECK_EVERY_MILLIS && now - sets.triedAt() >= RETRY_AFTER_MILLIS
     }
 
-    suspend fun updateIfDue(): Outcome = if (isUpdateDue()) check() else Outcome.NOT_DUE
+    suspend fun updateIfDue(): Outcome = checkLock.withLock {
+        if (isUpdateDue()) checkLocked() else Outcome.NOT_DUE
+    }
 
     /** Asks PyPI now and fetches a newer set if there is one. */
-    suspend fun check(): Outcome = withContext(Dispatchers.IO) {
+    suspend fun check(): Outcome = checkLock.withLock {
+        checkLocked()
+    }
+
+    private suspend fun checkLocked(): Outcome = withContext(Dispatchers.IO) {
         sets.recordTry(clock())
+        sets.cleanupStaleStaging()
         val seen = HashMap<String, EngineSets.Seen>()
-        val allStaged = LinkedHashMap<String, File>()
         try {
             val latest = listOf("yt-dlp", "gallery-dl").associateWith { name ->
+                currentCoroutineContext().ensureActive()
                 latestVersion(name).also { seen[name] = it }.version
             }
             val releases = HashMap<String, JSONObject>()
-            fun release(name: String, version: String) = releases.getOrPut(name) { releaseJson(name, version) }
+            fun release(name: String, version: String) =
+                releases.getOrPut("$name==$version") { releaseJson(name, version) }
 
-            val previous = sets.newest()
-            val ytDlpFallback = fallbackUnit(previous, YT_DLP_UNIT)
-            val galleryDlFallback = fallbackUnit(previous, GALLERY_DL_UNIT)
+            for (attempt in 0..1) {
+                currentCoroutineContext().ensureActive()
+                val allStaged = LinkedHashMap<String, File>()
+                val stagingDir = sets.createStagingDir()
+                try {
+                    val startGeneration = sets.generation()
+                    val previous = sets.newest()
+                    val ytDlpFallback = fallbackUnit(previous, YT_DLP_UNIT)
+                    val galleryDlFallback = fallbackUnit(previous, GALLERY_DL_UNIT)
 
-            val ytDlpPlan = planUnit(
-                unitName = "yt-dlp",
-                latestVersion = latest.getValue("yt-dlp"),
-                fallback = ytDlpFallback,
-                otherFallback = galleryDlFallback,
-                previous = previous,
-                resolveVersions = { desiredYtDlp ->
-                    // yt-dlp checks its solver scripts against the ejs release it was built with.
-                    val ejs = ejsFor(release("yt-dlp", desiredYtDlp))
-                    linkedMapOf("yt-dlp" to desiredYtDlp, "yt-dlp-ejs" to ejs)
-                },
-                release = ::release,
-            )
+                    val ytDlpPlan = planUnit(
+                        unitName = "yt-dlp",
+                        latestVersion = latest.getValue("yt-dlp"),
+                        fallback = ytDlpFallback,
+                        otherFallback = galleryDlFallback,
+                        previous = previous,
+                        resolveVersions = { desiredYtDlp ->
+                            // yt-dlp checks its solver scripts against the ejs release it was built with.
+                            val ejs = ejsFor(release("yt-dlp", desiredYtDlp))
+                            linkedMapOf("yt-dlp" to desiredYtDlp, "yt-dlp-ejs" to ejs)
+                        },
+                        release = ::release,
+                    )
 
-            val galleryDlPlan = planUnit(
-                unitName = "gallery-dl",
-                latestVersion = latest.getValue("gallery-dl"),
-                fallback = galleryDlFallback,
-                otherFallback = ytDlpFallback,
-                previous = previous,
-                resolveVersions = { desiredGalleryDl ->
-                    linkedMapOf("gallery-dl" to desiredGalleryDl)
-                },
-                release = ::release,
-            )
+                    currentCoroutineContext().ensureActive()
 
-            val plannedCombined = orderedVersions(ytDlpPlan.versions + galleryDlPlan.versions)
-            val plannedAnyRefused = ytDlpPlan.refused || galleryDlPlan.refused
-            val plannedRefusalNote = listOfNotNull(ytDlpPlan.refusalReason, galleryDlPlan.refusalReason)
-                .takeIf { it.isNotEmpty() }
-                ?.let { "Not updated: ${it.joinToString("; ")}" }
+                    val galleryDlPlan = planUnit(
+                        unitName = "gallery-dl",
+                        latestVersion = latest.getValue("gallery-dl"),
+                        fallback = galleryDlFallback,
+                        otherFallback = ytDlpFallback,
+                        previous = previous,
+                        resolveVersions = { desiredGalleryDl ->
+                            linkedMapOf("gallery-dl" to desiredGalleryDl)
+                        },
+                        release = ::release,
+                    )
 
-            val (chosenYtDlpPlan, chosenGalleryDlPlan) = if (sets.isSkipped(plannedCombined)) {
-                val ytDlpOnly = ytDlpPlan to fallbackPlan("gallery-dl", galleryDlFallback, galleryDlPlan.refused, galleryDlPlan.refusalReason)
-                val galleryDlOnly = fallbackPlan("yt-dlp", ytDlpFallback, ytDlpPlan.refused, ytDlpPlan.refusalReason) to galleryDlPlan
-                val candidate = listOf(ytDlpOnly, galleryDlOnly).firstOrNull { (yt, gdl) ->
-                    val candidateVersions = orderedVersions(yt.versions + gdl.versions)
-                    hasNonBundled(candidateVersions) && !sets.isKept(candidateVersions) && !sets.isSkipped(candidateVersions)
+                    currentCoroutineContext().ensureActive()
+                    if (sets.generation() != startGeneration) {
+                        throw StaleEngineState("Engine sets changed while planning updates")
+                    }
+
+                    val plannedCombined = orderedVersions(ytDlpPlan.versions + galleryDlPlan.versions)
+                    val plannedAnyRefused = ytDlpPlan.refused || galleryDlPlan.refused
+                    val plannedRefusalNote = listOfNotNull(ytDlpPlan.refusalReason, galleryDlPlan.refusalReason)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { "Not updated: ${it.joinToString("; ")}" }
+
+                    val (chosenYtDlpPlan, chosenGalleryDlPlan) = if (sets.isSkipped(plannedCombined)) {
+                        val ytDlpOnly = ytDlpPlan to fallbackPlan("gallery-dl", galleryDlFallback, galleryDlPlan.refused, galleryDlPlan.refusalReason)
+                        val galleryDlOnly = fallbackPlan("yt-dlp", ytDlpFallback, ytDlpPlan.refused, ytDlpPlan.refusalReason) to galleryDlPlan
+                        val candidate = listOf(ytDlpOnly, galleryDlOnly).firstOrNull { (yt, gdl) ->
+                            val candidateVersions = orderedVersions(yt.versions + gdl.versions)
+                            hasNonBundled(candidateVersions) && !sets.isKept(candidateVersions) && !sets.isSkipped(candidateVersions)
+                        }
+                        if (candidate == null) {
+                            sets.recordCheck(clock(), seen, plannedRefusalNote)
+                            return@withContext Outcome.REFUSED
+                        }
+                        candidate
+                    } else {
+                        if (!hasNonBundled(plannedCombined)) {
+                            sets.pruneSuperseded()
+                            sets.recordCheck(clock(), seen, plannedRefusalNote)
+                            return@withContext if (plannedAnyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
+                        }
+                        if (sets.isKept(plannedCombined)) {
+                            sets.recordCheck(clock(), seen, plannedRefusalNote)
+                            return@withContext if (plannedAnyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
+                        }
+                        ytDlpPlan to galleryDlPlan
+                    }
+
+                    val ytDlpResult = stageUnit(chosenYtDlpPlan, stagingDir)
+                    allStaged.putAll(ytDlpResult.staged)
+                    currentCoroutineContext().ensureActive()
+                    val galleryDlResult = stageUnit(chosenGalleryDlPlan, stagingDir)
+                    allStaged.putAll(galleryDlResult.staged)
+                    currentCoroutineContext().ensureActive()
+
+                    if (sets.generation() != startGeneration) {
+                        throw StaleEngineState("Engine sets changed while staging updates")
+                    }
+
+                    val versions = orderedVersions(ytDlpResult.versions + galleryDlResult.versions)
+                    val files = LinkedHashMap<String, String>()
+                    val combinedFiles = ytDlpResult.files + galleryDlResult.files
+                    for (pkg in ENGINE_PACKAGES) {
+                        combinedFiles[pkg.name]?.let { files[pkg.name] = it }
+                    }
+
+                    val anyRefused = ytDlpResult.refused || galleryDlResult.refused
+                    val refusalReasons = listOfNotNull(ytDlpResult.refusalReason, galleryDlResult.refusalReason)
+                    val refusalNote = refusalReasons.takeIf { it.isNotEmpty() }?.let { "Not updated: ${it.joinToString("; ")}" }
+
+                    val fromPypi = ENGINE_PACKAGES.map { it.name }.filter { !PyVersion.same(versions.getValue(it), bundled(it)) }
+                    if (fromPypi.isEmpty()) {
+                        sets.pruneSuperseded()
+                        sets.recordCheck(clock(), seen, refusalNote)
+                        return@withContext if (anyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
+                    }
+                    if (sets.isKept(versions)) {
+                        sets.recordCheck(clock(), seen, refusalNote)
+                        return@withContext if (anyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
+                    }
+                    if (sets.isSkipped(versions)) {
+                        sets.recordCheck(clock(), seen, refusalNote)
+                        return@withContext Outcome.REFUSED
+                    }
+
+                    sets.add(
+                        EngineSets.EngineSet(versions, files, clock(), EngineSets.Status.NEW, pythonVersion = sets.pythonVersion),
+                        allStaged,
+                    )
+                    val described = fromPypi.joinToString(" and ") { "$it ${versions[it]}" }
+                    val note = if (refusalReasons.isEmpty()) {
+                        "Fetched $described; used from the next start"
+                    } else {
+                        "Fetched $described; used from the next start (skipped: ${refusalReasons.joinToString("; ")})"
+                    }
+                    sets.recordCheck(clock(), seen, note)
+                    return@withContext Outcome.DOWNLOADED
+                } catch (e: StaleEngineState) {
+                    if (attempt == 0) continue
+                    throw e
+                } catch (e: EngineSets.MissingSetFileException) {
+                    if (attempt == 0) continue
+                    throw e
+                } finally {
+                    allStaged.values.forEach { it.delete() }
+                    sets.releaseStagingDir(stagingDir)
                 }
-                if (candidate == null) {
-                    sets.recordCheck(clock(), seen, plannedRefusalNote)
-                    return@withContext Outcome.REFUSED
-                }
-                candidate
-            } else {
-                if (!hasNonBundled(plannedCombined)) {
-                    sets.pruneSuperseded()
-                    sets.recordCheck(clock(), seen, plannedRefusalNote)
-                    return@withContext if (plannedAnyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
-                }
-                if (sets.isKept(plannedCombined)) {
-                    sets.recordCheck(clock(), seen, plannedRefusalNote)
-                    return@withContext if (plannedAnyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
-                }
-                ytDlpPlan to galleryDlPlan
             }
-
-            val ytDlpResult = stageUnit(chosenYtDlpPlan)
-            allStaged.putAll(ytDlpResult.staged)
-            val galleryDlResult = stageUnit(chosenGalleryDlPlan)
-            allStaged.putAll(galleryDlResult.staged)
-
-            val versions = orderedVersions(ytDlpResult.versions + galleryDlResult.versions)
-            val files = LinkedHashMap<String, String>()
-            val combinedFiles = ytDlpResult.files + galleryDlResult.files
-            for (pkg in ENGINE_PACKAGES) {
-                combinedFiles[pkg.name]?.let { files[pkg.name] = it }
-            }
-
-            val anyRefused = ytDlpResult.refused || galleryDlResult.refused
-            val refusalReasons = listOfNotNull(ytDlpResult.refusalReason, galleryDlResult.refusalReason)
-            val refusalNote = refusalReasons.takeIf { it.isNotEmpty() }?.let { "Not updated: ${it.joinToString("; ")}" }
-
-            val fromPypi = ENGINE_PACKAGES.map { it.name }.filter { !PyVersion.same(versions.getValue(it), bundled(it)) }
-            if (fromPypi.isEmpty()) {
-                sets.pruneSuperseded()
-                sets.recordCheck(clock(), seen, refusalNote)
-                return@withContext if (anyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
-            }
-            if (sets.isKept(versions)) {
-                sets.recordCheck(clock(), seen, refusalNote)
-                return@withContext if (anyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
-            }
-            if (sets.isSkipped(versions)) {
-                sets.recordCheck(clock(), seen, refusalNote)
-                return@withContext Outcome.REFUSED
-            }
-
-            sets.add(
-                EngineSets.EngineSet(versions, files, clock(), EngineSets.Status.NEW, pythonVersion = sets.pythonVersion),
-                allStaged,
-            )
-            val described = fromPypi.joinToString(" and ") { "$it ${versions[it]}" }
-            val note = if (refusalReasons.isEmpty()) {
-                "Fetched $described; used from the next start"
-            } else {
-                "Fetched $described; used from the next start (skipped: ${refusalReasons.joinToString("; ")})"
-            }
-            sets.recordCheck(clock(), seen, note)
-            Outcome.DOWNLOADED
+            Outcome.FAILED
         } catch (e: IOException) {
             sets.recordNote("Could not check for engine updates: ${e.message}")
             Outcome.FAILED
         } catch (e: org.json.JSONException) {
             sets.recordNote("Could not read PyPI's answer: ${e.message}")
             Outcome.FAILED
-        } finally {
-            allStaged.values.forEach { it.delete() }
         }
     }
 
@@ -264,7 +310,7 @@ class EngineUpdater(
         for ((name, version) in versions) {
             if (!PyVersion.same(version, bundled(name))) {
                 files[name] = sets.fileFor(name, version)
-                    ?: throw IOException("Kept package for $name $version is missing")
+                    ?: throw StaleEngineState("Kept package for $name $version is missing")
             }
         }
         return files
@@ -323,7 +369,7 @@ class EngineUpdater(
         }
     }
 
-    private fun stageUnit(plan: PlannedUnit): UnitResolution {
+    private suspend fun stageUnit(plan: PlannedUnit, stagingDir: File): UnitResolution {
         if (plan.toFetch.isEmpty()) {
             return UnitResolution(plan.versions, plan.existingFiles, emptyMap(), plan.refused, plan.refusalReason)
         }
@@ -331,8 +377,9 @@ class EngineUpdater(
         val unitFiles = LinkedHashMap(plan.existingFiles)
         return try {
             for ((pkg, wheel) in plan.toFetch) {
+                currentCoroutineContext().ensureActive()
                 val (name, version) = pkg
-                unitStaged[name] = stageWheel(name, version, wheel)
+                unitStaged[name] = stageWheel(name, version, wheel, stagingDir)
                 unitFiles[name] = "$name-$version.zip"
             }
             UnitResolution(plan.versions, unitFiles, unitStaged, refused = false)
@@ -415,6 +462,8 @@ class EngineUpdater(
             if (!required && !requirement.appliesTo(environment, setOf("default"))) continue
             val installed = try {
                 installedVersion(requirement.name)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 throw IOException("could not tell which ${requirement.name} the app has: ${e.message}")
             }
@@ -437,23 +486,29 @@ class EngineUpdater(
     }
 
     /**
-     * Fetches, verifies and compiles [name] [version]'s wheel into a staged `.zip.tmp` file in [EngineSets.dir].
+     * Fetches, verifies and compiles [name] [version]'s wheel into a staged `.zip.tmp` file inside [stagingDir].
      * The caller promotes the staged file inside [EngineSets.add] and deletes it in `finally` if not promoted.
      */
-    private fun stageWheel(name: String, version: String, validated: ValidatedWheel): File {
+    private suspend fun stageWheel(name: String, version: String, validated: ValidatedWheel, stagingDir: File): File {
         val label = "$name $version"
-        sets.dir.mkdirs()
+        stagingDir.mkdirs()
         val engine = ENGINE_PACKAGES.first { it.name == name }
-        val download = File(sets.dir, "$name-$version.whl.download")
-        val compiled = File(sets.dir, "$name-$version.zip.tmp")
+        val download = File(stagingDir, "$name-$version.whl.download")
+        val compiled = File(stagingDir, "$name-$version.zip.tmp")
         try {
+            currentCoroutineContext().ensureActive()
             download(validated.url, download, validated.sha256, label)
+            currentCoroutineContext().ensureActive()
             checkWheel(download, engine, version, label)
+            currentCoroutineContext().ensureActive()
             try {
                 compile(download, compiled, engine.module)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 throw IOException("could not compile $label: ${e.message}")
             }
+            currentCoroutineContext().ensureActive()
             if (!compiled.isFile) throw IOException("could not compile $label")
             return compiled
         } catch (e: Exception) {
