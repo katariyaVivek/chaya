@@ -46,24 +46,25 @@ import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.StageAmber
-import com.chaya.app.ui.theme.isLargeText
 
-/** Default initial dial target when opening *I have…*: 6 minutes, or half the video if shorter, clamped to 2 min..length. */
-internal fun defaultCutTargetMs(videoDurationMs: Long): Long {
-    if (videoDurationMs <= CutEngine.MIN_TARGET_MS) return videoDurationMs.coerceAtLeast(0L)
-    val preferred = minOf(360_000L, videoDurationMs / 2)
-    return preferred.coerceIn(CutEngine.MIN_TARGET_MS, videoDurationMs)
-}
+/** The dial's steps. */
+private const val CUT_STEP_MS = 30_000L
 
-/** Snaps a dragged dial value to 30-second steps while keeping exact endpoints ([minMs] and [maxMs]). */
-internal fun snapCutTargetMs(rawMs: Long, minMs: Long, maxMs: Long): Long {
-    if (maxMs <= minMs) return maxMs.coerceAtLeast(0L)
-    val clamped = rawMs.coerceIn(minMs, maxMs)
-    if (clamped >= maxMs - 15_000L) return maxMs
-    if (clamped <= minMs + 15_000L) return minMs
-    val step = 30_000L
-    return ((clamped + step / 2) / step) * step
-}
+/**
+ * The longest short version of a video with [spokenMs] of speech: the last half minute that still leaves something out.
+ * Null when there is too little speech to choose from, and no short version is offered: a film with a minute of talk
+ * in it has nothing to leave out.
+ */
+internal fun longestCutMs(spokenMs: Long): Long? =
+    ((spokenMs - 1) / CUT_STEP_MS * CUT_STEP_MS).takeIf { it > CutEngine.MIN_TARGET_MS }
+
+/** Where the dial starts: 6 minutes, or half of the speech when that is shorter. */
+internal fun defaultCutTargetMs(spokenMs: Long, longestMs: Long): Long =
+    snapCutTargetMs(minOf(360_000L, spokenMs / 2), longestMs)
+
+/** A dragged dial value at its nearest half minute, from 2 minutes to [longestMs]. */
+internal fun snapCutTargetMs(rawMs: Long, longestMs: Long): Long =
+    ((rawMs + CUT_STEP_MS / 2) / CUT_STEP_MS * CUT_STEP_MS).coerceIn(CutEngine.MIN_TARGET_MS, longestMs)
 
 /** Converts a [CutPlan] into a [TimeCutSchedule] for [PlaybackService]. */
 internal fun CutPlan.toTimeCutSchedule(): TimeCutSchedule =
@@ -103,7 +104,7 @@ internal fun TimeCutSchedule.toCutPlan(
     return CutPlan(videoDurationMs, targetDurationMs, parts)
 }
 
-/** Pill button under the video title in [PlayerScreen]: *I have…* (or active cut length). */
+/** Pill button under the video title in [PlayerScreen]: *Short version*, with its length while it plays. */
 @Composable
 internal fun CutButton(
     activePlan: CutPlan?,
@@ -119,7 +120,7 @@ internal fun CutButton(
         modifier = modifier
             .defaultMinSize(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
             .semantics {
-                if (active) stateDescription = "Cut active"
+                if (active) stateDescription = "Playing the short version"
             },
     ) {
         Row(
@@ -128,13 +129,13 @@ internal fun CutButton(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                ChayaIcons.History,
+                ChayaIcons.FastForward,
                 contentDescription = null,
                 tint = if (active) StageAmber else NightMuted,
                 modifier = Modifier.size(16.dp),
             )
             Text(
-                text = if (activePlan != null) "${clockOf(activePlan.playedDurationMs)} cut" else "I have…",
+                text = if (activePlan != null) "Short version · ${clockOf(activePlan.playedDurationMs)}" else "Short version",
                 color = NightInk,
                 style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
@@ -197,12 +198,13 @@ internal fun CutTrack(
 }
 
 /**
- * Time dial bottom sheet opened from *I have…*: lets the listener drag from 2 minutes up to full video
- * length while updating the seek track live, then start the cut or return to the full video.
+ * The sheet *Short version* opens: what it does, how much of the video will play, and a dial for how long it may take,
+ * from 2 minutes to [longestMs] ([longestCutMs]), with the seek track showing what stays as it moves.
  */
 @Composable
 internal fun CutSheet(
     videoDurationMs: Long,
+    longestMs: Long,
     targetMs: Long,
     plan: CutPlan,
     onTargetChange: (Long) -> Unit,
@@ -210,9 +212,10 @@ internal fun CutSheet(
     onFullVideo: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    PlayerSheet(onDismiss = onDismiss, heading = "I have…") {
+    PlayerSheet(onDismiss = onDismiss, heading = "Short version") {
         CutSheetBody(
             videoDurationMs = videoDurationMs,
+            longestMs = longestMs,
             targetMs = targetMs,
             plan = plan,
             onTargetChange = onTargetChange,
@@ -225,39 +228,26 @@ internal fun CutSheet(
 @Composable
 internal fun CutSheetBody(
     videoDurationMs: Long,
+    longestMs: Long,
     targetMs: Long,
     plan: CutPlan,
     onTargetChange: (Long) -> Unit,
     onPlayCut: () -> Unit,
     onFullVideo: () -> Unit,
 ) {
-    val canDial = videoDurationMs > CutEngine.MIN_TARGET_MS
-    val clampedTarget = if (canDial) targetMs.coerceIn(CutEngine.MIN_TARGET_MS, videoDurationMs) else videoDurationMs
-    val largeText = isLargeText()
-    val tabularHeadline = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
-    val tabularBody = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
     val tabularCaption = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
-    val passageWord = if (plan.keptCount == 1) "passage" else "passages"
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = clockOf(clampedTarget),
-                color = NightInk,
-                style = tabularHeadline,
-                maxLines = 1,
-                softWrap = false,
-            )
-            Text(
-                text = if (plan.isFullVideo) {
-                    "Full video · ${clockOf(plan.playedDurationMs)} · ${plan.keptCount} $passageWord"
-                } else {
-                    "Cut length ${clockOf(plan.playedDurationMs)} · ${plan.keptCount} $passageWord kept"
-                },
-                color = NightMuted,
-                style = tabularBody,
-            )
-        }
+        Text(
+            text = "Plays only the most important spoken parts and skips the rest. The saved video stays as it is.",
+            color = NightMuted,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            text = "Plays ${clockOf(plan.playedDurationMs)} of ${clockOf(videoDurationMs)}",
+            color = NightInk,
+            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+        )
 
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -275,86 +265,49 @@ internal fun CutSheetBody(
                     cutPlan = plan,
                     enabled = true,
                 )
-                if (canDial) {
-                    Slider(
-                        value = clampedTarget.toFloat(),
-                        onValueChange = { raw ->
-                            onTargetChange(snapCutTargetMs(raw.toLong(), CutEngine.MIN_TARGET_MS, videoDurationMs))
+                Slider(
+                    value = targetMs.coerceIn(CutEngine.MIN_TARGET_MS, longestMs).toFloat(),
+                    onValueChange = { raw -> onTargetChange(snapCutTargetMs(raw.toLong(), longestMs)) },
+                    valueRange = CutEngine.MIN_TARGET_MS.toFloat()..longestMs.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = NightInk,
+                        activeTrackColor = NightInk,
+                        inactiveTrackColor = PlayerOverlayTokens.seekTrackUnplayed,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = MinTouchTarget)
+                        .semantics {
+                            contentDescription = "Length of the short version"
+                            stateDescription = "At most ${clockOf(targetMs)}"
                         },
-                        valueRange = CutEngine.MIN_TARGET_MS.toFloat()..videoDurationMs.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = NightInk,
-                            activeTrackColor = NightInk,
-                            inactiveTrackColor = PlayerOverlayTokens.seekTrackUnplayed,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = MinTouchTarget)
-                            .semantics { contentDescription = "Available time" },
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(clockOf(CutEngine.MIN_TARGET_MS), color = NightMuted, style = tabularCaption, maxLines = 1, softWrap = false)
-                        Text(clockOf(videoDurationMs), color = NightMuted, style = tabularCaption, maxLines = 1, softWrap = false)
-                    }
-                } else {
-                    Text(
-                        text = "This video is already under 2 minutes.",
-                        color = NightMuted,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(clockOf(CutEngine.MIN_TARGET_MS), color = NightMuted, style = tabularCaption, maxLines = 1, softWrap = false)
+                    Text(clockOf(longestMs), color = NightMuted, style = tabularCaption, maxLines = 1, softWrap = false)
                 }
             }
         }
 
-        if (largeText) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = onPlayCut,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = NightInk, contentColor = NightGround),
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = MinTouchTarget),
-                ) {
-                    Text("Play cut", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(
-                    onClick = onFullVideo,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, NightOutlineVariant),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NightInk),
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = MinTouchTarget),
-                ) {
-                    Text("Full video", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onFullVideo,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, NightOutlineVariant),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NightInk),
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = MinTouchTarget),
-                ) {
-                    Text("Full video", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
-                }
-                Button(
-                    onClick = onPlayCut,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = NightInk, contentColor = NightGround),
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = MinTouchTarget),
-                ) {
-                    Text("Play cut", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
-                }
-            }
+        Button(
+            onClick = onPlayCut,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = NightInk, contentColor = NightGround),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = MinTouchTarget),
+        ) {
+            Text("Play short version", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
+        }
+        OutlinedButton(
+            onClick = onFullVideo,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, NightOutlineVariant),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = NightInk),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = MinTouchTarget),
+        ) {
+            Text("Play full video", style = MaterialTheme.typography.titleMedium, maxLines = 1, softWrap = false)
         }
     }
 }

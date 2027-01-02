@@ -239,6 +239,15 @@ object CutEngine {
     }
 
     /**
+     * How long the passages [build] chooses from last together: the speech, without the silences between. A cut of this
+     * length or longer leaves nothing out.
+     */
+    fun spokenMs(lines: List<SubtitleLine>, chapters: List<Chapter> = emptyList()): Long {
+        val valid = lines.filter { it.end > it.start && it.text.isNotBlank() }
+        return if (valid.isEmpty()) 0L else groupPassages(valid, chapters).sumOf { it.endMs - it.startMs }
+    }
+
+    /**
      * Tokenizes [text] into lowercase content words using [Subtitles.isSpace] (no regexes).
      * Strips leading/trailing punctuation while keeping internal apostrophes/hyphens.
      */
