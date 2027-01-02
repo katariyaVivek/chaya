@@ -4048,7 +4048,8 @@ function showTabs(view) {
     setBrowsing(false);
     address.value = '';
     activeTab = null;
-  } else if (view.active !== null && view.active !== activeTab) {
+  } else if (view.active !== null && (view.active !== activeTab || !pageUrl)) {
+    // Another tab, or the same one again after Home, which forgot where its page was
     tabShown(view.tabs.find((t) => t.id === view.active));
   }
 }
@@ -4155,7 +4156,24 @@ function drawTabs() {
   if (activeLi && tabList.scrollWidth > tabList.clientWidth) {
     activeLi.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
+  showTabsBeyond();
 }
+
+/** Which sides of the strip have tabs out of sight, for it to fade there. */
+function showTabsBeyond() {
+  const { scrollLeft, scrollWidth, clientWidth } = tabList;
+  const beyond = [scrollLeft > 1 && 'before', scrollLeft + clientWidth < scrollWidth - 1 && 'after'].filter(Boolean);
+  if (beyond.length) tabList.dataset.beyond = beyond.join(' ');
+  else delete tabList.dataset.beyond;
+}
+tabList.addEventListener('scroll', showTabsBeyond, { passive: true });
+// A mouse's wheel goes up and down; the strip goes along
+tabList.addEventListener('wheel', (e) => {
+  if (e.deltaX || tabList.scrollWidth <= tabList.clientWidth) return;
+  e.preventDefault();
+  tabList.scrollLeft += e.deltaY;
+}, { passive: false });
+new ResizeObserver(showTabsBeyond).observe(tabList);
 
 /** The strip shows on Home and while browsing whenever any tab is open (shell.js, stripShown); hidden in the Library
  *  and while the player or viewer covers the window. */
@@ -4178,7 +4196,9 @@ function tabShown(tab) {
   forgetFound();
   hideNotice();
   pageLookedAt = '';
-  pageAt(tab.url);
+  // Its address, even with the keys in the field (Home starts with them there): nothing typed there was for this tab
+  pageUrl = tab.url;
+  address.value = tab.url;
   setLoading(tab.loading);
   tauri.core.invoke('ad_blocking').then((view) => showShield(view.shield)).catch(() => {});
 }

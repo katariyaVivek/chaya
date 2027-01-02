@@ -151,11 +151,6 @@ body.showing-downloads .page-tools { display: none; }
   body.browsing:not(.showing-downloads) .place { padding: 0 6px; }
   .page-nav { gap: 0; }
   .page-tools { gap: 2px; }
-  .page-media { padding: 0 8px; }
-  .live-controls,
-  .live-split { gap: 2px; }
-  .live-badge { padding: 0 6px; }
-  .live-save { display: inline-block; max-width: 120px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; line-height: var(--leading-sm); }
 }
 
 /*
@@ -2010,7 +2005,7 @@ body.finding-files :is(.hero, .shelf) { display: none; }
 
 /* ── Tabs in the single top row: the shown tab IS the address field while browsing ──────────────────────────── */
 
-.tabstrip { flex: 1 1 auto; display: flex; align-items: center; gap: var(--space-half); min-width: 0; }
+.tabstrip { flex: 0 1 auto; display: flex; align-items: center; gap: var(--space-half); min-width: 0; }
 .tabstrip[hidden] { display: none; }
 .tabstrip__tabs {
   flex: 0 1 auto;
@@ -2025,11 +2020,23 @@ body.finding-files :is(.hero, .shelf) { display: none; }
   list-style: none;
 }
 .tabstrip__tabs::-webkit-scrollbar { display: none; }
+/* More tabs than fit: they fade out on the side that has more (main.js, showTabsBeyond) */
+.tabstrip__tabs[data-beyond] {
+  --before: 0px;
+  --after: 0px;
+  mask-image: linear-gradient(to right, transparent, #000 var(--before), #000 calc(100% - var(--after)), transparent);
+}
+.tabstrip__tabs[data-beyond~="before"] { --before: var(--space-3); }
+.tabstrip__tabs[data-beyond~="after"] { --after: var(--space-3); }
 .tab {
   display: flex;
   align-items: center;
-  flex: 0 1 168px;
-  min-width: 60px;
+  /* A width and not a flex-basis: the strip is as wide as its tabs, and a basis doesn't count towards that. The
+     others give way long before the shown tab, which holds the address. */
+  width: 168px;
+  flex: 0 4 auto;
+  min-width: 44px;
+  container: tab / inline-size;
   min-height: var(--space-4);
   padding-block: 2px;
   border-radius: var(--radius-sm);
@@ -2039,9 +2046,10 @@ body.finding-files :is(.hero, .shelf) { display: none; }
 .tab:hover { background: var(--wash); color: var(--text); }
 /* Option C: the shown tab holds the editable address field, wider than inactive tabs, growing on focus. */
 .tab--active {
-  flex: 1 1 220px;
+  width: 480px;
+  flex: 0 1 auto;
   min-width: 180px;
-  max-width: 440px;
+  container: none;
   box-sizing: border-box;
   padding: 0 2px;
   border: 1px solid var(--border);
@@ -2050,15 +2058,13 @@ body.finding-files :is(.hero, .shelf) { display: none; }
   color: var(--text);
   box-shadow: var(--shadow);
   transition:
-    flex-basis var(--dur-morph) var(--ease-out),
-    max-width var(--dur-morph) var(--ease-out),
+    min-width var(--dur-morph) var(--ease-out),
     border-color var(--dur-hover) var(--ease-out),
     box-shadow var(--dur-hover) var(--ease-out);
 }
 .tab--active:hover { background: var(--bg); }
 .tab--active:focus-within {
-  flex: 1 0 340px;
-  max-width: 560px;
+  min-width: 340px;
   border-color: var(--focus);
   box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.18);
 }
@@ -2121,8 +2127,36 @@ body:not(.showing-downloads) .tab--active .urlbar {
 .tab__close:hover { background: var(--wash-strong); }
 .tab__icon { width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; }
 .tab__close svg { width: 14px; height: 14px; }
+/* Too narrow for both, a tab keeps its name; it closes with a middle click, or once it is shown */
+@container tab (max-width: 80px) {
+  .tab__close { display: none; }
+  .tab__title { padding-right: var(--space-1); text-overflow: clip; }
+}
 .tabstrip__new { flex: none; width: var(--space-4); height: var(--space-4); }
 .tabstrip__new svg { width: 18px; height: 18px; }
+/* A narrow window, after the rules it changes: what the page holds gives its room to the tabs */
+@media (max-width: 1240px) {
+  .page-media { padding: 0 8px; }
+  .page-media svg { display: none; }
+  .live-controls,
+  .live-split { gap: 2px; }
+  /* The Save button says it is live by its dot, so the tabs get the badge's room */
+  .live-badge { display: none; }
+  .live-save { padding: 0 8px; }
+  .top .live-chevron { width: 24px; }
+  .live-save::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--signal);
+    vertical-align: 1px;
+  }
+  .tab--active { min-width: 160px; }
+  .tab--active:focus-within { min-width: 300px; }
+}
 
 
 /* The transcript's second language, under each line */

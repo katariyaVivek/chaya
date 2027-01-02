@@ -305,3 +305,65 @@ test('focus order walks left-to-right across the entire top row in reading order
     }
   }
 });
+
+test('the strip is as wide as its tabs ask for, and the others give way before the address does', () => {
+  // A flex-basis doesn't count towards the strip's own width: the address stood at 218 px with 700 px free beside it
+  const css = readUi('app.css');
+  const rule = (selector) => css.slice(css.indexOf(`\n${selector} {`)).split('}')[0];
+  const shrink = (text) => Number(/flex: 0 (\d+) auto;/.exec(text)?.[1]);
+  assert.match(rule('.tabstrip'), /flex: 0 1 auto;/);
+  assert.match(rule('.tab'), /\bwidth: 168px;/);
+  assert.match(rule('.tab--active'), /\bwidth: 480px;/);
+  assert.ok(shrink(rule('.tab')) > shrink(rule('.tab--active')), 'the shown tab must be the last to shrink');
+});
+
+test('tabs out of sight are hinted at, and the wheel brings them in', async (t) => {
+  const app = await bootApp();
+  t.after(() => app.restore());
+  const tabs = Array.from({ length: 10 }, (_, i) => ({ id: i + 1, title: `Tab ${i + 1}`, url: `https://t${i}.example/`, loading: false }));
+  const list = app.doc.querySelector('.tabstrip__tabs');
+  for (const [name, value] of Object.entries({ scrollWidth: 560, clientWidth: 260, scrollLeft: 0 })) {
+    Object.defineProperty(list, name, { value, writable: true, configurable: true });
+  }
+  app.emit('tabs', { tabs, active: 1 });
+  await tick();
+  assert.equal(list.dataset.beyond, 'after');
+
+  const wheel = app.makeEvent('wheel', { deltaX: 0, deltaY: 120 });
+  list.dispatchEvent(wheel);
+  list.dispatchEvent(app.makeEvent('scroll'));
+  assert.equal(list.scrollLeft, 120);
+  assert.equal(list.dataset.beyond, 'before after');
+
+  list.scrollLeft = 300;
+  list.dispatchEvent(app.makeEvent('scroll'));
+  assert.equal(list.dataset.beyond, 'before');
+});
+
+test('a tab gone back to shows its address, however it is gone back to', async (t) => {
+  const app = await bootApp();
+  t.after(() => app.restore());
+  const tabs = [{ id: 1, title: 'Kept', url: 'https://kept.example/a', loading: false }];
+  const address = app.doc.getElementById('address');
+  const ways = { 'its tab': '#tabstrip .tab__title', Browse: '#place-browse' };
+
+  // The first time after a start, and again after Home; with the keys in Home's address field, and not
+  for (const round of ['after a start', 'after Home']) {
+    for (const [way, selector] of Object.entries(ways)) {
+      for (const focused of [true, false]) {
+        app.emit('tabs', { tabs, active: null });
+        await tick();
+        if (focused) address.focus();
+        else address.blur();
+        app.doc.querySelector(selector).click();
+        await tick();
+        app.emit('tabs', { tabs, active: 1 });
+        await tick();
+        assert.equal(address.value, 'https://kept.example/a', `${round}, by ${way}, ${focused ? 'typing ready' : 'not'}`);
+        app.doc.getElementById('place-home').click();
+        await tick();
+        assert.equal(address.value, '', 'Home starts empty');
+      }
+    }
+  }
+});
