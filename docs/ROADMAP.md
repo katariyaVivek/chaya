@@ -142,6 +142,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
   English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
   (speed, battery), and on Windows.
+- **Time-fitted video cuts on the phone.** Done: pick an available duration in the player (*I have…*) to build an
+  on-device cut from the video's subtitles and chapters, preview kept vs. skipped segments live on the seek bar,
+  restore any dimmed gap with a tap, and jump across skipped passages through `PlaybackService` in full screen,
+  picture-in-picture, and with the screen off.
 
 ## Next
 

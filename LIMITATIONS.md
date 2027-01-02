@@ -82,6 +82,10 @@ These are deliberate scope decisions, not open bugs.
   of the saved bytes reads the same); otherwise that file starts over, so two different files are never joined. A
   download saved from a page, not from a link, has no link to look up, so a refusal there is final. The lookup uses
   your sign-in only if the first one did.
+- **Time-fitted cuts of a video with subtitles** (the phone): choose how long you have (from two minutes up to the
+  video's full length) and Chaya builds a cut on the device from the transcript and chapters, without calling a server
+  or AI model. Playback skips the dimmed gaps in the foreground, in full screen, in picture-in-picture, and with the
+  screen off; tapping a dimmed gap on the seek bar puts that passage back in without restarting.
 - **Blocking ads, trackers, pop-ups and redirects** in the browser, with EasyList, EasyPrivacy, uBlock Origin's
   own lists (with the parts they include), Peter Lowe's list, IndianList, and AdGuard's Mobile Ads and Popups (the
   sign-up and notification boxes pages lay over themselves): requests to ad and tracking

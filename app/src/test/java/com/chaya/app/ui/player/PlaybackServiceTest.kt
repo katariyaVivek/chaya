@@ -533,4 +533,202 @@ class PlaybackServiceTest {
         assertEquals(at, PlaybackCommands.sleepTimerFromBundle(PlaybackCommands.sleepTimerBundle(at)))
         assertEquals(SleepTimer.Off, PlaybackCommands.sleepTimerFromBundle(null))
     }
+
+    @Test
+    fun `SET_TIME_CUT and CLEAR_TIME_CUT reject external controllers and serialize in sessionExtras`() {
+        withPlaybackService { service ->
+            val session = service.onGetSession(ownControllerInfo())!!
+            val external = externalControllerInfo()
+            val own = ownControllerInfo()
+
+            val extConn = service.sessionCallback.onConnect(session, external)
+            assertFalse(extConn.availableSessionCommands.contains(PlaybackCommands.SET_TIME_CUT))
+            assertFalse(extConn.availableSessionCommands.contains(PlaybackCommands.CLEAR_TIME_CUT))
+
+            val ownConn = service.sessionCallback.onConnect(session, own)
+            assertTrue(ownConn.availableSessionCommands.contains(PlaybackCommands.SET_TIME_CUT))
+            assertTrue(ownConn.availableSessionCommands.contains(PlaybackCommands.CLEAR_TIME_CUT))
+
+            val schedule = TimeCutSchedule(
+                windows = listOf(CutWindow(0L, 60_000L), CutWindow(180_000L, 240_000L)),
+                targetDurationMs = 120_000L,
+            )
+            val setExternal = service.sessionCallback.onCustomCommand(
+                session,
+                external,
+                PlaybackCommands.SET_TIME_CUT,
+                PlaybackCommands.timeCutArgs(schedule, seekToStart = true),
+            ).get()
+            assertEquals(SessionError.ERROR_PERMISSION_DENIED, setExternal.resultCode)
+            assertNull(PlaybackCommands.timeCutFromBundle(session.sessionExtras))
+
+            val clearExternal = service.sessionCallback.onCustomCommand(
+                session,
+                external,
+                PlaybackCommands.CLEAR_TIME_CUT,
+                Bundle.EMPTY,
+            ).get()
+            assertEquals(SessionError.ERROR_PERMISSION_DENIED, clearExternal.resultCode)
+
+            val setOwn = service.sessionCallback.onCustomCommand(
+                session,
+                own,
+                PlaybackCommands.SET_TIME_CUT,
+                PlaybackCommands.timeCutArgs(schedule, seekToStart = false),
+            ).get()
+            assertEquals(SessionResult.RESULT_SUCCESS, setOwn.resultCode)
+            assertEquals(schedule, PlaybackCommands.timeCutFromBundle(session.sessionExtras))
+
+            val clearOwn = service.sessionCallback.onCustomCommand(
+                session,
+                own,
+                PlaybackCommands.CLEAR_TIME_CUT,
+                Bundle.EMPTY,
+            ).get()
+            assertEquals(SessionResult.RESULT_SUCCESS, clearOwn.resultCode)
+            assertNull(PlaybackCommands.timeCutFromBundle(session.sessionExtras))
+        }
+    }
+
+    @Test
+    fun `time cut jumps across skipped gaps automatically and pauses cleanly at final kept segment`() {
+        val (taskId, file) = addSampleDownload("Talk.mp4")
+        var posMs = 0L
+        var isPlaying = true
+        val seeks = mutableListOf<Long>()
+        val mockPlayer = fakeExoPlayer {
+            every { currentPosition } answers { posMs }
+            every { duration } returns 600_000L
+            every { playbackState } returns Player.STATE_READY
+            every { playWhenReady } answers { isPlaying }
+            every { seekTo(any<Long>()) } answers {
+                val target = firstArg<Long>()
+                seeks += target
+                posMs = target
+            }
+            every { pause() } answers { isPlaying = false }
+        }
+        PlaybackService.testPlayerFactory = { mockPlayer }
+
+        try {
+            withPlaybackService { service ->
+                val session = service.onGetSession(ownControllerInfo())!!
+                service.playTask(taskId, startAtMs = null)
+                idleMain()
+
+                val schedule = TimeCutSchedule(
+                    windows = listOf(
+                        CutWindow(0L, 60_000L),
+                        CutWindow(180_000L, 240_000L),
+                        CutWindow(420_000L, 480_000L),
+                    ),
+                    targetDurationMs = 180_000L,
+                )
+                val res = service.sessionCallback.onCustomCommand(
+                    session,
+                    ownControllerInfo(),
+                    PlaybackCommands.SET_TIME_CUT,
+                    PlaybackCommands.timeCutArgs(schedule, seekToStart = true),
+                ).get()
+                assertEquals(SessionResult.RESULT_SUCCESS, res.resultCode)
+                assertEquals(listOf(0L), seeks)
+
+                // Advance to end of first window -> jumps automatically to 180_000L
+                posMs = 60_000L
+                assertTrue(fakeScheduler.runNextPending())
+                assertEquals(listOf(0L, 180_000L), seeks)
+
+                // Advance to end of second window -> jumps automatically to 420_000L
+                posMs = 240_000L
+                assertTrue(fakeScheduler.runNextPending())
+                assertEquals(listOf(0L, 180_000L, 420_000L), seeks)
+
+                // Advance to end of final window -> pauses cleanly and persists position
+                posMs = 480_000L
+                assertTrue(fakeScheduler.runNextPending())
+                assertFalse(isPlaying)
+                verify(atLeast = 1) { mockPlayer.pause() }
+                assertEquals(Watched(480_000L, 600_000L, nowWallMs), app.playbackPositions.watched.value[taskId])
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `time cut updates live when a skipped segment is restored and continues after user seek into skipped gap`() {
+        val (taskId, file) = addSampleDownload("LectureCut.mp4")
+        var posMs = 30_000L
+        val listeners = mutableListOf<Player.Listener>()
+        val seeks = mutableListOf<Long>()
+        val mockPlayer = fakeExoPlayer {
+            every { addListener(any()) } answers { listeners += firstArg<Player.Listener>() }
+            every { currentPosition } answers { posMs }
+            every { duration } returns 600_000L
+            every { playbackState } returns Player.STATE_READY
+            every { playWhenReady } returns true
+            every { seekTo(any<Long>()) } answers {
+                val target = firstArg<Long>()
+                seeks += target
+                posMs = target
+            }
+        }
+        PlaybackService.testPlayerFactory = { mockPlayer }
+
+        try {
+            withPlaybackService { service ->
+                val session = service.onGetSession(ownControllerInfo())!!
+                service.playTask(taskId, startAtMs = null)
+                idleMain()
+
+                val initial = TimeCutSchedule(
+                    windows = listOf(CutWindow(0L, 60_000L), CutWindow(300_000L, 360_000L)),
+                    targetDurationMs = 120_000L,
+                )
+                service.sessionCallback.onCustomCommand(
+                    session,
+                    ownControllerInfo(),
+                    PlaybackCommands.SET_TIME_CUT,
+                    PlaybackCommands.timeCutArgs(initial, seekToStart = false),
+                ).get()
+                assertTrue("Live update without seekToStart should not jump away", seeks.isEmpty())
+
+                // Restore a skipped segment [120_000, 180_000] live
+                val restored = TimeCutSchedule(
+                    windows = listOf(
+                        CutWindow(0L, 60_000L),
+                        CutWindow(120_000L, 180_000L),
+                        CutWindow(300_000L, 360_000L),
+                    ),
+                    targetDurationMs = 120_000L,
+                )
+                service.sessionCallback.onCustomCommand(
+                    session,
+                    ownControllerInfo(),
+                    PlaybackCommands.SET_TIME_CUT,
+                    PlaybackCommands.timeCutArgs(restored, seekToStart = false),
+                ).get()
+                assertEquals(restored, PlaybackCommands.timeCutFromBundle(session.sessionExtras))
+
+                // Reaching end of first window now jumps to restored window at 120_000L (not 300_000L)
+                posMs = 60_000L
+                assertTrue(fakeScheduler.runNextPending())
+                assertEquals(listOf(120_000L), seeks)
+
+                // User manually seeks into skipped gap at 220_000L: must NOT jump away immediately
+                posMs = 220_000L
+                val oldInfo = mockk<Player.PositionInfo>(relaxed = true)
+                val newInfo = mockk<Player.PositionInfo>(relaxed = true)
+                listeners.forEach { it.onPositionDiscontinuity(oldInfo, newInfo, Player.DISCONTINUITY_REASON_SEEK) }
+                assertEquals("User seek into skipped part must play from there", listOf(120_000L), seeks)
+
+                // Playback continues through 220_000 -> 300_000..360_000 and pauses cleanly at 360_000L
+                posMs = 360_000L
+                assertTrue(fakeScheduler.runNextPending())
+                verify(atLeast = 1) { mockPlayer.pause() }
+            }
+        } finally {
+            file.delete()
+        }
+    }
 }
