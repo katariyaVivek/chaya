@@ -3,10 +3,13 @@ package com.chaya.app.speech
 /**
  * Which language a transcript is in, from its letters and its commonest little words, for a model that hears several and
  * doesn't say which it heard (Cohere Transcribe, Parakeet): for the subtitle file's language and the line rules
- * ([SpeechLines]); "und" when it can't tell. Plain Kotlin; Windows' `speech::language` tells only Cohere
+ * ([SpeechLines]); [UNKNOWN] when it can't tell. Plain Kotlin; Windows' `speech::language` tells only Cohere
  * Transcribe's languages apart, as it has no Parakeet.
  */
 object LanguageGuess {
+    /** What a file is tagged when its language can't be told. */
+    const val UNKNOWN = "und"
+
     private val common = mapOf(
         "en" to setOf("the", "and", "is", "you", "that", "it", "of", "to", "what", "this", "i", "we", "was", "for"),
         "de" to setOf("der", "die", "und", "das", "ist", "nicht", "ich", "sie", "es", "ein", "zu", "mit", "wir", "auf"),
@@ -65,7 +68,7 @@ object LanguageGuess {
     fun of(text: String): String {
         val lower = text.lowercase()
         val written = lower.filter { it.isLetter() }
-        if (written.isEmpty()) return "und"
+        if (written.isEmpty()) return UNKNOWN
         fun count(vararg ranges: CharRange) = written.count { c -> ranges.any { c in it } }
         // A script that is a third of the letters is the language's own; the rest is names and borrowed words
         fun much(count: Int) = count * 3 > written.length
@@ -84,6 +87,6 @@ object LanguageGuess {
         val (language, score) = common.keys.filter { (it in cyrillic) == isCyrillic }.map { language ->
             language to common.getValue(language).sumOf { words[it] ?: 0 } + letters[language].orEmpty().sumOf { marks[it] ?: 0 }
         }.maxBy { it.second }
-        return if (score > 0) language else if (isCyrillic) "ru" else "und"
+        return if (score > 0) language else if (isCyrillic) "ru" else UNKNOWN
     }
 }

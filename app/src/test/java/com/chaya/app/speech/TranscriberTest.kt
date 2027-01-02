@@ -20,6 +20,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -28,6 +31,8 @@ import java.security.MessageDigest
  * What surrounds transcribe.cpp: windows cut at quiet moments, one the model is stuck on heard in halves, its words with
  * their spaces put back, the language told from them, and the models' files.
  */
+@RunWith(RobolectricTestRunner::class) // Android's own JSON, which what was heard so far is kept in
+@Config(sdk = [35])
 class TranscriberTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -323,5 +328,55 @@ class TranscriberTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    /** Two pieces of three heard by Parakeet, the first a silence or, [resumed], one an earlier making heard nothing to tell by in. */
+    private fun languageKeptAfterAnUnsureStart(resumed: Boolean): Pair<String, Partial?> = runBlocking {
+        val dir = folder.newFolder()
+        val model = SpeechModel.PARAKEET
+        RandomAccessFile(File(dir, model.files.single().name), "rw").use { it.setLength(model.size) }
+        val progress = SpeechProgress(folder.newFolder())
+        if (resumed) progress.keep(1, Partial(Engine.OnPhone(model), 1, 3, "und", emptyList())).also { check(progress.load(1)?.language == "und") }
+        val kept = kotlinx.coroutines.CompletableDeferred<String>()
+        var second: Partial? = null
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(dir),
+                decode = { _, onPiece ->
+                    onPiece(FloatArray(10) { 0f }, 0)
+                    onPiece(FloatArray(10) { 0.5f }, 300_000)
+                    second = progress.load(1)
+                    true
+                },
+                listen = { _, samples, _, _, _ ->
+                    if (samples.all { it == 0f }) {
+                        Transcript(LanguageGuess.of(""), emptyList())
+                    } else {
+                        val said = "Det är inte långt och vi går nu."
+                        Transcript(LanguageGuess.of(said), listOf(Segment(0, 4_000, said, words(*said.split(' ').toTypedArray()))))
+                    }
+                },
+                keep = { _, language, _ -> kept.complete(language) },
+                progress = progress,
+            )
+            jobs.start(1, Engine.OnPhone(model), 900_000)
+            withTimeout(10_000) { kept.await() } to second
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a start with nothing to tell the language by doesn't settle it for the rest`() {
+        val (language, partial) = languageKeptAfterAnUnsureStart(resumed = false)
+        assertEquals("sv", language)
+        assertEquals("what a resume would read", "sv", partial?.language)
+    }
+
+    @Test
+    fun `a making resumed after such a start tells the language from what comes next`() {
+        assertEquals("sv", languageKeptAfterAnUnsureStart(resumed = true).first)
     }
 }

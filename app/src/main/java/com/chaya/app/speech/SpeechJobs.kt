@@ -211,7 +211,7 @@ class SpeechJobs(
             val before = progress?.load(id)?.takeIf { it.engine == engine }
             if (before == null) progress?.clear(id)
             val heard = before?.segments?.toMutableList() ?: mutableListOf()
-            var language: String? = before?.language
+            var language: String? = before?.language?.takeIf { it != LanguageGuess.UNKNOWN }
             val from = before?.piecesDone ?: 0
             set(run, Making.Listening((from * 100 / pieces).coerceIn(0, 99), service))
             var piece = 0
@@ -245,8 +245,9 @@ class SpeechJobs(
                 if (transcript == null) {
                     failed = true
                 } else {
-                    // The language heard in the first piece is kept for the rest, so a video stays in one.
-                    if (language == null) language = transcript.language.takeIf { it.isNotEmpty() }
+                    // The first language heard is kept for the rest, so a video stays in one. A piece of music or
+                    // silence, with nothing to tell it by, leaves it to the next.
+                    if (language == null) language = transcript.language.takeIf { it.isNotEmpty() && it != LanguageGuess.UNKNOWN }
                     heard += transcript.segments.map { s ->
                         s.copy(start = s.start + offset, end = s.end + offset, words = s.words.map { it.copy(start = it.start + offset, end = it.end + offset) })
                     }
@@ -264,7 +265,7 @@ class SpeechJobs(
                 !hasSound -> Making.Failed("This video has no sound to listen to.")
                 failed && lines.isEmpty() -> Making.Failed("Chaya couldn't listen to this video. The phone may be short of memory: close other apps, or try a smaller model.")
                 lines.isEmpty() -> Making.Failed("Nothing was said that Chaya could hear.")
-                !keep(id, Subtitles.fileLanguage(said.language) ?: "und", lines) -> Making.Failed("Chaya couldn't keep the subtitles.")
+                !keep(id, Subtitles.fileLanguage(said.language) ?: LanguageGuess.UNKNOWN, lines) -> Making.Failed("Chaya couldn't keep the subtitles.")
                 else -> Making.Idle.also {
                     keepWords(id, words)
                     progress?.clear(id)
