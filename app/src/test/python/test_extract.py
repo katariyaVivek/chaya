@@ -2277,4 +2277,321 @@ def test_non_empty_playlist_on_post_site_keeps_yt_dlp_video_when_gallery_dl_fail
 
 # endregion
 
+
+# region writesubtitles in extract()
+
+
+def _tiktok_aweme_detail(subtitles):
+    return {
+        'id': '7123456789012345678',
+        'desc': 'Captioned clip',
+        'author': {'uniqueId': 'alice', 'nickname': 'Alice'},
+        'video': {
+            'duration': 15,
+            'playAddr': 'https://v16m.tiktokcdn.com/video/clip.mp4',
+            'cover': 'https://p16.tiktokcdn.com/cover.jpg',
+            'subtitleInfos': subtitles,
+        },
+    }
+
+
+def _patch_tiktok_web(monkeypatch, aweme_detail):
+    from yt_dlp.extractor.tiktok import TikTokIE
+
+    monkeypatch.setattr(TikTokIE, '_KNOWN_APP_INFO', ())
+    monkeypatch.setattr(
+        TikTokIE,
+        '_extract_web_data_and_status',
+        lambda self, url, video_id, fatal=True: (aweme_detail, 0),
+    )
+
+
+def test_writesubtitles_option_is_set_only_when_subtitles_is_true(monkeypatch):
+    _FakeYoutubeDL.result = {'id': 'x', 'title': 'T'}
+    monkeypatch.setattr(engine, 'YoutubeDL', _FakeYoutubeDL)
+
+    engine.extract('https://example.com/v', '/cache', subtitles=True)
+    assert _FakeYoutubeDL.options.get('writesubtitles') is True
+    assert 'writeautomaticsub' not in _FakeYoutubeDL.options
+
+    engine.extract('https://example.com/v', '/cache', subtitles=False)
+    assert 'writesubtitles' not in _FakeYoutubeDL.options
+    assert 'writeautomaticsub' not in _FakeYoutubeDL.options
+
+
+def test_tiktok_subtitles_are_returned_when_subtitles_is_true_and_no_files_are_written(tmp_path, monkeypatch):
+    _block_network(monkeypatch)
+    work_dir = tmp_path / 'work'
+    cache_dir = tmp_path / 'cache'
+    work_dir.mkdir()
+    cache_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    _patch_tiktok_web(monkeypatch, _tiktok_aweme_detail([
+        {'LanguageCodeName': 'eng-US', 'Url': 'https://v16m.tiktokcdn.com/subs/en.vtt', 'Format': 'webvtt'},
+    ]))
+    url = 'https://www.tiktok.com/@alice/video/7123456789012345678'
+
+    with_subs = json.loads(engine.extract(url, str(cache_dir), subtitles=True))
+    assert 'media' in with_subs, with_subs
+    assert with_subs['media']['subtitles'] == [
+        {'language': 'eng-US', 'url': 'https://v16m.tiktokcdn.com/subs/en.vtt', 'automatic': False},
+    ]
+    assert with_subs['media']['formats']
+    assert list(work_dir.iterdir()) == []
+    assert list(cache_dir.rglob('*')) == []
+
+    without_subs = json.loads(engine.extract(url, str(cache_dir), subtitles=False))
+    assert 'media' in without_subs, without_subs
+    assert 'subtitles' not in without_subs['media']
+    assert without_subs['media']['formats']
+    assert list(work_dir.iterdir()) == []
+    assert list(cache_dir.rglob('*')) == []
+
+
+def test_tiktok_subtitles_work_through_windows_cli_and_page_mode(tmp_path, monkeypatch, capsys):
+    import ipaddress
+    from chaya_engine import cli, search
+
+    _block_network(monkeypatch)
+    work_dir = tmp_path / 'work'
+    cache_dir = tmp_path / 'cache'
+    work_dir.mkdir()
+    cache_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    def fake_addresses(host):
+        if host.endswith('tiktokcdn.com'):
+            return [ipaddress.ip_address('93.184.216.34')]
+        return [ipaddress.ip_address(host.strip('[]'))]
+
+    monkeypatch.setattr(search, '_addresses', fake_addresses)
+    _patch_tiktok_web(monkeypatch, _tiktok_aweme_detail([
+        {'LanguageCodeName': 'eng-US', 'Url': 'https://v16m.tiktokcdn.com/subs/en.vtt', 'Format': 'webvtt'},
+        {'LanguageCodeName': 'deu-DE', 'Url': 'http://127.0.0.1/private.vtt', 'Format': 'webvtt'},
+    ]))
+    url = 'https://www.tiktok.com/@alice/video/7123456789012345678'
+
+    code = cli.main(['extract', url, '--cache', str(cache_dir), '--subtitles'])
+    assert code == 0
+    cli_answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert 'media' in cli_answer, cli_answer
+    assert [s['language'] for s in cli_answer['media']['subtitles']] == ['eng-US', 'deu-DE']
+    assert list(work_dir.iterdir()) == []
+    assert list(cache_dir.rglob('*')) == []
+
+    code = cli.main(['extract', url, '--cache', str(cache_dir), '--subtitles', '--page'])
+    assert code == 0
+    page_answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert 'media' in page_answer, page_answer
+    assert page_answer['media']['subtitles'] == [
+        {'language': 'eng-US', 'url': 'https://v16m.tiktokcdn.com/subs/en.vtt', 'automatic': False},
+    ]
+    assert list(work_dir.iterdir()) == []
+    assert list(cache_dir.rglob('*')) == []
+
+
+def test_on_page_fallback_passes_writesubtitles_and_strips_cookies(tmp_path, monkeypatch):
+    from chaya_engine import page_media
+
+    _block_network(monkeypatch)
+    cookie_path = tmp_path / 'cookies.txt'
+    cookie_path.write_text('# Netscape HTTP Cookie File\n')
+    seen = []
+
+    def fake_media_on(url, options, shape):
+        seen.append(dict(options))
+        return shape({
+            'id': 'p1',
+            'title': 'Page video',
+            'formats': [{'format_id': 'mp4', 'url': 'https://cdn.example/p1.mp4', 'ext': 'mp4'}],
+            'subtitles': {'en': [{'ext': 'vtt', 'url': 'https://cdn.example/p1.vtt'}]},
+        })
+
+    monkeypatch.setattr(page_media, 'media_on', fake_media_on)
+
+    with_subs = json.loads(
+        engine.extract(
+            'https://example.com/article', str(tmp_path), cookie_file=str(cookie_path), subtitles=True, page=True,
+        ),
+    )
+    assert 'media' in with_subs, with_subs
+    assert with_subs['media']['subtitles'] == [
+        {'language': 'en', 'url': 'https://cdn.example/p1.vtt', 'automatic': False},
+    ]
+    assert seen[0].get('writesubtitles') is True
+    assert 'writeautomaticsub' not in seen[0]
+    assert 'cookiefile' not in seen[0]
+
+    without_subs = json.loads(
+        engine.extract(
+            'https://example.com/article', str(tmp_path), cookie_file=str(cookie_path), subtitles=False, page=True,
+        ),
+    )
+    assert 'media' in without_subs, without_subs
+    assert 'subtitles' not in without_subs['media']
+    assert 'writesubtitles' not in seen[1]
+    assert 'writeautomaticsub' not in seen[1]
+    assert 'cookiefile' not in seen[1]
+
+
+@pytest.mark.parametrize('subtitle_error', [
+    'HTTP Error 500: Internal Server Error',
+    'Sign in required to access subtitles',
+])
+def test_failing_or_login_gated_subtitle_request_does_not_fail_video_lookup(tmp_path, monkeypatch, subtitle_error):
+    import ipaddress
+    from yt_dlp.extractor.rtve import RTVEALaCartaIE
+    from yt_dlp.utils import ExtractorError
+    from chaya_engine import search
+
+    _block_network(monkeypatch)
+    subtitle_requests = []
+
+    def fake_download_json(self, url, video_id, *args, **kwargs):
+        if 'subtitulos.json' in url:
+            subtitle_requests.append(video_id)
+            raise ExtractorError(subtitle_error, expected=True)
+        return {
+            'page': {
+                'items': [{
+                    'state': 'PUBLIC',
+                    'title': 'RTVE Clip',
+                    'thumbnail': 'https://cdn.rtve.example/thumb.jpg',
+                }],
+            },
+        }
+
+    monkeypatch.setattr(RTVEALaCartaIE, '_download_json', fake_download_json)
+    monkeypatch.setattr(
+        RTVEALaCartaIE,
+        '_extract_png_formats_and_subtitles',
+        lambda self, video_id: ([{'format_id': 'mp4', 'url': 'https://cdn.rtve.example/video.mp4', 'ext': 'mp4'}], {}),
+    )
+    monkeypatch.setattr(
+        search,
+        '_addresses',
+        lambda host: [ipaddress.ip_address('93.184.216.34')] if host == 'cdn.rtve.example'
+        else [ipaddress.ip_address(host.strip('[]'))],
+    )
+
+    url = 'https://www.rtve.es/play/videos/telediario/clip/1234567/'
+
+    direct = json.loads(engine.extract(url, str(tmp_path), subtitles=True))
+    assert 'media' in direct, direct
+    assert direct['media']['title'] == 'RTVE Clip'
+    assert [f['url'] for f in direct['media']['formats']] == ['https://cdn.rtve.example/video.mp4']
+    assert direct['media']['subtitles'] == []
+
+    page_answer = json.loads(engine.extract(url, str(tmp_path), subtitles=True, page=True))
+    assert 'media' in page_answer, page_answer
+    assert [f['url'] for f in page_answer['media']['formats']] == ['https://cdn.rtve.example/video.mp4']
+    assert page_answer['media']['subtitles'] == []
+
+    assert subtitle_requests == ['1234567', '1234567']
+
+
+def test_youtube_results_are_unchanged_with_writesubtitles_enabled(tmp_path, monkeypatch):
+    from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.youtube._video import (
+        STREAMING_DATA_AVAILABLE_AT_TIMESTAMP,
+        STREAMING_DATA_CLIENT_NAME,
+        STREAMING_DATA_FETCH_GVS_PO_TOKEN,
+        STREAMING_DATA_FETCH_SUBS_PO_TOKEN,
+        STREAMING_DATA_INNERTUBE_CONTEXT,
+        STREAMING_DATA_IS_PREMIUM_SUBSCRIBER,
+        STREAMING_DATA_PLAYER_TOKEN_PROVIDED,
+        YoutubeIE,
+    )
+
+    _block_network(monkeypatch)
+    work_dir = tmp_path / 'work'
+    cache_dir = tmp_path / 'cache'
+    work_dir.mkdir()
+    cache_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+
+    def make_player_responses():
+        return [{
+            'playabilityStatus': {'status': 'OK'},
+            'videoDetails': {
+                'videoId': 'dQw4w9WgXcQ',
+                'title': 'YouTube Clip',
+                'author': 'Channel',
+                'lengthSeconds': '212',
+                'channelId': 'UCuAXFkgsw1L7xaCfnd5JJOw',
+            },
+            'streamingData': {
+                STREAMING_DATA_AVAILABLE_AT_TIMESTAMP: 0,
+                STREAMING_DATA_CLIENT_NAME: 'android',
+                STREAMING_DATA_INNERTUBE_CONTEXT: {'client': {'clientName': 'ANDROID'}},
+                STREAMING_DATA_FETCH_GVS_PO_TOKEN: lambda *a, **k: None,
+                STREAMING_DATA_FETCH_SUBS_PO_TOKEN: lambda required=False: None,
+                STREAMING_DATA_IS_PREMIUM_SUBSCRIBER: False,
+                STREAMING_DATA_PLAYER_TOKEN_PROVIDED: False,
+                'formats': [{
+                    'itag': 18,
+                    'url': 'https://rr1.googlevideo.com/videoplayback?itag=18',
+                    'mimeType': 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+                    'width': 640,
+                    'height': 360,
+                }],
+            },
+            'captions': {
+                'playerCaptionsTracklistRenderer': {
+                    'captionTracks': [
+                        {
+                            'baseUrl': 'https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en',
+                            'name': {'simpleText': 'English'},
+                            'vssId': '.en',
+                            'languageCode': 'en',
+                            'isTranslatable': True,
+                        },
+                        {
+                            'baseUrl': 'https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&kind=asr',
+                            'name': {'simpleText': 'English (auto-generated)'},
+                            'vssId': 'a.en',
+                            'languageCode': 'en',
+                            'kind': 'asr',
+                            'isTranslatable': True,
+                        },
+                    ],
+                    'translationLanguages': [
+                        {'languageCode': 'en', 'languageName': {'simpleText': 'English'}},
+                        {'languageCode': 'fr', 'languageName': {'simpleText': 'French'}},
+                    ],
+                },
+            },
+        }]
+
+    seen_params = []
+
+    def fake_initial_extract(self, *args, **kwargs):
+        seen_params.append({
+            'writesubtitles': self.get_param('writesubtitles'),
+            'writeautomaticsub': self.get_param('writeautomaticsub'),
+        })
+        return ('', {}, {}, False, make_player_responses(), {})
+
+    monkeypatch.setattr(YoutubeIE, '_initial_extract', fake_initial_extract)
+
+    url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+    with YoutubeDL({'quiet': True, 'no_warnings': True, 'skip_download': True, 'noplaylist': True}) as baseline_ydl:
+        baseline_info = baseline_ydl.sanitize_info(baseline_ydl.extract_info(url, download=False))
+    baseline = engine._shape(baseline_info, subtitles=True)
+    seen_params.clear()
+
+    answer = json.loads(engine.extract(url, str(cache_dir), subtitles=True))
+
+    assert seen_params == [{'writesubtitles': True, 'writeautomaticsub': None}]
+    assert 'media' in answer, answer
+    assert answer['media']['subtitles'] == baseline['subtitles']
+    assert answer['media']['language'] == baseline['language']
+    assert [f['format_id'] for f in answer['media']['formats']] == [f['format_id'] for f in baseline['formats']]
+    assert [s['language'] for s in answer['media']['subtitles']] == ['en', 'en-orig', 'en']
+    assert list(work_dir.iterdir()) == []
+    assert list(cache_dir.rglob('*')) == []
+
+# endregion
+
 # endregion
