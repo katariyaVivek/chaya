@@ -100,12 +100,12 @@ import com.chaya.app.ask.AskPanel
 import com.chaya.app.ask.AskQuery
 import com.chaya.app.ask.AskUiState
 import com.chaya.app.ask.GroundedAnswer
-import com.chaya.app.ask.LibrarySearchField
 import com.chaya.app.ask.SpokenMoment
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.history.PagesToOpen
+import com.chaya.app.history.SearchField
 import com.chaya.app.home.BarAction
 import com.chaya.app.home.BarMiddle
 import com.chaya.app.home.ChayaBar
@@ -381,7 +381,10 @@ internal fun DownloadsContent(
 
     // Plain-word questions: rank spoken moments off the main thread after a typing pause,
     // dropping stale results and NEVER calling the AI model while typing.
-    LaunchedEffect(askMoments, asking, query, kind, site, tasks) {
+    // Keyed on the finished downloads, not on every one: another download's progress, several times a second, would
+    // otherwise start the question over and drop its answer.
+    val finishedTasks = remember(tasks) { tasks.filter { it.state == DownloadState.COMPLETED } }
+    LaunchedEffect(askMoments, asking, query, kind, site, finishedTasks) {
         aiJob?.cancel()
         aiJob = null
         val gen = ++askGeneration
@@ -394,9 +397,8 @@ internal fun DownloadsContent(
         }
         askState = AskUiState.Searching
         delay(SEARCH_PAUSE_MS)
-        val finished = tasks.filter { it.state == DownloadState.COMPLETED }
-        val among = LibraryFilter(kind, site).keep(finished).items.map { it.id }.toSet()
-        val moments = rank(query, finished, among)
+        val among = LibraryFilter(kind, site).keep(finishedTasks).items.map { it.id }.toSet()
+        val moments = rank(query, finishedTasks, among)
         if (gen != askGeneration) return@LaunchedEffect
         rankedKey = query to among
         rankedMoments = moments
@@ -409,13 +411,12 @@ internal fun DownloadsContent(
         aiJob?.cancel()
         val gen = ++askGeneration
         val submittedQuery = query
-        val finished = tasks.filter { it.state == DownloadState.COMPLETED }
-        val among = LibraryFilter(kind, site).keep(finished).items.map { it.id }.toSet()
+        val among = LibraryFilter(kind, site).keep(finishedTasks).items.map { it.id }.toSet()
         aiJob = askScope.launch {
             val moments = if (rankedKey == (submittedQuery to among)) {
                 rankedMoments
             } else {
-                rank(submittedQuery, finished, among).also {
+                rank(submittedQuery, finishedTasks, among).also {
                     if (gen == askGeneration) {
                         rankedKey = submittedQuery to among
                         rankedMoments = it
@@ -525,11 +526,12 @@ internal fun DownloadsContent(
                         )
                     }
                     if (searching) {
-                        LibrarySearchField(
+                        SearchField(
                             query = query,
                             onChange = { query = it },
-                            onSearch = ::submitQuestion,
                             placeholder = "Ask or search your library",
+                            onSearch = ::submitQuestion,
+                            onClear = { query = "" },
                         )
                     }
                     if (searching && !asking && said.total > 0) SaidRow(said, onClick = { saidOpen = true })

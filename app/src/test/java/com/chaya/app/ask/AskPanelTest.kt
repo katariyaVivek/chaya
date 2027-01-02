@@ -406,6 +406,54 @@ class AskPanelTest {
     }
 
     @Test
+    fun `another download's progress keeps the moments and the answer on its way`() {
+        writeTranscripts()
+        val gate = CompletableDeferred<GroundedAnswer?>()
+        val ranked = AtomicInteger(0)
+        val index = PassageIndex(subtitlesDir)
+        val going = task(4L, "Still coming", state = DownloadState.DOWNLOADING)
+        var tasks by mutableStateOf(listOf(sourdough, bike, photo, going))
+        composeRule.setContent {
+            ChayaTheme {
+                DownloadsContent(
+                    tasks = tasks,
+                    grid = false,
+                    onGridChange = {},
+                    files = fakeFiles,
+                    actions = actions,
+                    menu = DownloadsMenu(),
+                    askMoments = { question, finished, among ->
+                        ranked.incrementAndGet()
+                        index.refresh(finished.map { AskVideo(it.id, displayTitle(it)) })
+                        index.search(question, among)
+                    },
+                    answerQuestion = { _, _ -> gate.await() },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Search downloads").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("why does dough fight back during shaping")
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("1 moment").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasSetTextAction()).performImeAction()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Answering… · 1 moment").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        for (bytes in 1L..3L) {
+            tasks = listOf(sourdough, bike, photo, going.copy(downloadedBytes = bytes, updatedAt = 20_000L + bytes))
+            composeRule.waitForIdle()
+        }
+        gate.complete(GroundedAnswer(listOf(CitedSentence("Gluten stays tight without a rest.", listOf(1)))))
+
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Answer · 1 moment").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(1, ranked.get())
+    }
+
+    @Test
     fun `large text scale renders AskPanel without losing moment content`() {
         writeTranscripts()
         show(fontScale = 1.6f)

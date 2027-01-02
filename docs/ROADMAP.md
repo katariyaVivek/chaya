@@ -131,6 +131,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 
 ## Merged since 0.6.0
 
+- **Inline Library answer panel with ranked spoken moments, on the phone.** Done: typing a plain-word question in the
+  Library search box ranks up to five 20–60 s spoken moments across distinct videos on-device (offline, no key) and
+  plays from just before the answering sentence; pressing *Search* with a configured AI model adds a concise answer
+  whose every sentence is verified to cite a displayed moment, falling back silently to moments on error.
 - **Saying when a newer Chaya is out, on the phone.** Done: once a day after opening, Chaya asks GitHub Releases
   ([#500](https://github.com/katariyaVivek/chaya/pull/500)), shows a signal dot on Home's Settings button and a plain
   row in Settings that opens the release page in the phone's browser, and documents it in the privacy policy.
@@ -138,10 +142,6 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
   English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
   (speed, battery), and on Windows.
-- **Inline Library answer panel with ranked spoken moments, on the phone.** Done: typing a plain-word question in the
-  Library search box ranks up to five 20–60 s spoken moments across distinct videos on-device (offline, no key) and
-  plays from just before the answering sentence; pressing *Search* with a configured AI model adds a concise answer
-  whose every sentence is verified to cite a displayed moment, falling back silently to moments on error.
 
 ## Next
 
