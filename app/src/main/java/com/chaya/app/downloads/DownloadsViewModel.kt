@@ -11,6 +11,12 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chaya.app.ChayaApplication
+import com.chaya.app.ai.AiResult
+import com.chaya.app.ask.AskAnswerer
+import com.chaya.app.ask.AskVideo
+import com.chaya.app.ask.GroundedAnswer
+import com.chaya.app.ask.PassageIndex
+import com.chaya.app.ask.SpokenMoment
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.OwnVideos
@@ -210,6 +216,9 @@ class DownloadsViewModel @JvmOverloads constructor(
         const val UNDO_MARGIN_MS = 1_000L
     }
 
+    private val passageIndex: PassageIndex by lazy { PassageIndex(File(app.filesDir, "subtitles")) }
+    private val askAnswerer: AskAnswerer by lazy { AskAnswerer(app.aiClient) }
+
     /**
      * The lines said in [videos] (finished downloads, in the Library's order) that hold every word of [query], among
      * those whose ids are in [among]; when none does and [reach] allows it, the nearest. The index looks again at the
@@ -221,6 +230,30 @@ class DownloadsViewModel @JvmOverloads constructor(
             lines.keepUp(videos.map { LineSearch.Video(it.id, displayTitle(it)) }, SystemClock.elapsedRealtime())
             lines.search(query, among, reach)
         }
+
+    /**
+     * Ranks up to five 20 to 60 second spoken moments answering [query] across finished [videos]
+     * restricted to [among]. Runs off the main thread on [Dispatchers.Default].
+     */
+    suspend fun askMoments(query: String, videos: List<DownloadTask>, among: Set<Long>): List<SpokenMoment> =
+        withContext(Dispatchers.Default) {
+            passageIndex.keepUp(videos.map { AskVideo(it.id, displayTitle(it)) }, SystemClock.elapsedRealtime())
+            passageIndex.search(query, among)
+        }
+
+    /**
+     * Requests a concise, citation-verified grounded answer from the user's configured AI model
+     * when [app.aiKeys] has a ready endpoint and [moments] is non-empty. Only invoked when the
+     * user presses Search, never while typing.
+     */
+    suspend fun answerQuestion(query: String, moments: List<SpokenMoment>): GroundedAnswer? {
+        if (moments.isEmpty()) return null
+        val settings = app.aiKeys.settings
+        if (!settings.chosen) return null
+        val model = settings.model?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val endpoint = (app.aiKeys.endpoint(settings) as? AiResult.Done)?.value ?: return null
+        return askAnswerer.answer(endpoint, model, query, moments)
+    }
 
     /**
      * Lists the video or sound at [uri], picked from the phone's files, in the Library: Chaya keeps the right to read

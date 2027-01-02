@@ -187,6 +187,10 @@ Chaya talks only to the sites involved in what you do:
   Mistral, Groq, xAI, an address you give, or a program such as Ollama or LM Studio on a PC on your own network. What
   the service does with it is up to its own privacy policy. A key is sent only over `https://`, or over `http://` to an
   address on your own network.
+- for asking a question in the Library: ranking spoken moments from your saved subtitles always happens on your phone
+  and sends nothing anywhere while you type or when no AI model is set up. Only when you have configured an AI model and
+  explicitly press *Search* on a question with matching moments does Chaya send your question and those matched spoken
+  excerpts (at most five) with your key to the AI service you chose; nothing else from your Library is sent.
 
 ## Chaya for Windows
 

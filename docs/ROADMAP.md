@@ -138,6 +138,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
   English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
   (speed, battery), and on Windows.
+- **Inline Library answer panel with ranked spoken moments, on the phone.** Done: typing a plain-word question in the
+  Library search box ranks up to five 20–60 s spoken moments across distinct videos on-device (offline, no key) and
+  plays from just before the answering sentence; pressing *Search* with a configured AI model adds a concise answer
+  whose every sentence is verified to cite a displayed moment, falling back silently to moments on error.
 
 ## Next
 

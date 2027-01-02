@@ -109,6 +109,12 @@ These are deliberate scope decisions, not open bugs.
   window or a navigation that follows any click goes through, since Chaya cannot see what was clicked, while one
   with no click is still stopped. A frame's own navigations are not judged on Windows, only the page's and the new
   windows any frame opens; what a frame loads is still blocked by the lists.
+- **Asking questions across your saved videos** (the phone's Library search box): typing a plain-word question ranks up
+  to five spoken moments (20 to 60 seconds each, across distinct videos) locally on the phone with no network call,
+  showing the answering sentence and playing from just before it. Active Library kind and site filters apply, and
+  unrelated questions show an empty state rather than guessed passages. When you have set up your own AI model and press
+  *Search*, Chaya requests a short grounded answer with citations to those moments, drops any uncited sentence, and falls
+  back silently to the moments if offline or the model fails.
 
 ## What Chaya does not do
 
