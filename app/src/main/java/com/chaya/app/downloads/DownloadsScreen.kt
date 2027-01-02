@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -210,6 +211,7 @@ fun DownloadsScreen(
         searchLines = viewModel::searchLines,
         askMoments = viewModel::askMoments,
         answerQuestion = viewModel::answerQuestion,
+        answerService = viewModel::answerService,
         actions = DownloadActions(
             pause = viewModel::pause,
             resume = viewModel::resume,
@@ -337,9 +339,11 @@ internal fun DownloadsContent(
     askMoments: (suspend (String, List<DownloadTask>, Set<Long>) -> List<SpokenMoment>)? = null,
     /**
      * Optionally synthesizes a citation-verified grounded answer from the user's configured AI
-     * model. Invoked ONLY when the user presses Search, never while typing.
+     * model. Asked only when the person presses *Answer with AI*: never while typing, nor by the keyboard's Search.
      */
     answerQuestion: (suspend (String, List<SpokenMoment>) -> GroundedAnswer?)? = null,
+    /** The service [answerQuestion] would send to, as a sentence names it; null when none is ready. */
+    answerService: (suspend () -> String?)? = null,
 ) {
     var filterIndex by rememberSaveable { mutableIntStateOf(0) }
     val filter = DownloadFilter.entries[filterIndex]
@@ -358,11 +362,10 @@ internal fun DownloadsContent(
     var said by remember { mutableStateOf(LineSearch.Results()) }
     var saidOpen by rememberSaveable { mutableStateOf(false) }
     var askState by remember { mutableStateOf<AskUiState>(AskUiState.Idle) }
-    var rankedKey by remember { mutableStateOf<Pair<String, Set<Long>>?>(null) }
-    var rankedMoments by remember { mutableStateOf<List<SpokenMoment>>(emptyList()) }
     var askGeneration by remember { mutableIntStateOf(0) }
     var aiJob by remember { mutableStateOf<Job?>(null) }
     val askScope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
 
     // A title that holds the words says they are spelt as meant: nothing said is guessed at then
     val reach = if (kept.items.isNotEmpty() && !kept.closest) LineSearch.Reach.AS_TYPED else LineSearch.Reach.CLOSEST
@@ -391,55 +394,29 @@ internal fun DownloadsContent(
         val rank = askMoments
         if (rank == null || !asking) {
             askState = AskUiState.Idle
-            rankedKey = null
-            rankedMoments = emptyList()
             return@LaunchedEffect
         }
         askState = AskUiState.Searching
         delay(SEARCH_PAUSE_MS)
         val among = LibraryFilter(kind, site).keep(finishedTasks).items.map { it.id }.toSet()
         val moments = rank(query, finishedTasks, among)
+        val service = if (moments.isEmpty()) null else answerService?.invoke()
         if (gen != askGeneration) return@LaunchedEffect
-        rankedKey = query to among
-        rankedMoments = moments
-        askState = if (moments.isEmpty()) AskUiState.NoMatch else AskUiState.Moments(moments)
+        askState = if (moments.isEmpty()) AskUiState.NoMatch else AskUiState.Moments(moments, service)
     }
 
-    fun submitQuestion() {
-        val rank = askMoments
-        if (!asking || rank == null) return
-        aiJob?.cancel()
-        val gen = ++askGeneration
-        val submittedQuery = query
-        val among = LibraryFilter(kind, site).keep(finishedTasks).items.map { it.id }.toSet()
+    // Answer with AI, the only thing here that sends anything: the moments shown, for the question they were found for
+    fun answerWithAi() {
+        val shown = askState as? AskUiState.Moments ?: return
+        val answer = answerQuestion ?: return
+        if (shown.service == null || shown.answerState == AnswerState.Loading) return
+        val gen = askGeneration
+        val asked = query
+        askState = shown.copy(answerState = AnswerState.Loading)
         aiJob = askScope.launch {
-            val moments = if (rankedKey == (submittedQuery to among)) {
-                rankedMoments
-            } else {
-                rank(submittedQuery, finishedTasks, among).also {
-                    if (gen == askGeneration) {
-                        rankedKey = submittedQuery to among
-                        rankedMoments = it
-                    }
-                }
-            }
+            val answered = answer(asked, shown.moments)
             if (gen != askGeneration) return@launch
-            if (moments.isEmpty()) {
-                askState = AskUiState.NoMatch
-                return@launch
-            }
-            val synth = answerQuestion
-            if (synth == null) {
-                askState = AskUiState.Moments(moments)
-                return@launch
-            }
-            askState = AskUiState.Moments(moments, AnswerState.Loading)
-            val answer = synth(submittedQuery, moments)
-            if (gen != askGeneration) return@launch
-            askState = AskUiState.Moments(
-                moments = moments,
-                answerState = if (answer != null) AnswerState.Ready(answer) else AnswerState.None,
-            )
+            askState = shown.copy(answerState = answered?.let(AnswerState::Ready) ?: AnswerState.Failed)
         }
     }
     val sections = remember(kept, filter) { groupDownloads(kept.items, filter) }
@@ -530,7 +507,8 @@ internal fun DownloadsContent(
                             query = query,
                             onChange = { query = it },
                             placeholder = "Ask or search your library",
-                            onSearch = ::submitQuestion,
+                            // Everything is found as it is typed, so Search only puts the keyboard away
+                            onSearch = { keyboard?.hide() },
                             onClear = { query = "" },
                         )
                     }
@@ -572,11 +550,16 @@ internal fun DownloadsContent(
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(top = 4.dp, bottom = if (onPlace != null) 120.dp else 24.dp),
                         ) {
-                            item(key = "ask-panel") {
-                                AskPanel(
-                                    state = askState,
-                                    onPlayMoment = { moment -> actions.playAt(moment.videoId, moment.playAtMs) },
-                                )
+                            // A title that holds the words is an answer of its own: nothing says there is none above it
+                            val titled = sections.isNotEmpty() && !kept.closest
+                            if (askState != AskUiState.NoMatch || !titled) {
+                                item(key = "ask-panel") {
+                                    AskPanel(
+                                        state = askState,
+                                        onPlayMoment = { moment -> actions.playAt(moment.videoId, moment.playAtMs) },
+                                        onAnswer = ::answerWithAi,
+                                    )
+                                }
                             }
                             if (sections.isNotEmpty()) {
                                 item(key = "ask-library-heading") {

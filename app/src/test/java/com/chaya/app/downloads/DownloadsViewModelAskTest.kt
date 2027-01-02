@@ -127,6 +127,7 @@ class DownloadsViewModelAskTest {
         try {
             // Unconfigured (offline / no API key)
             assertNull(vm.answerQuestion("why flush brake fluid", moments))
+            assertNull(vm.answerService())
 
             // Configured with local MockWebServer
             val server = MockWebServer()
@@ -155,6 +156,7 @@ class DownloadsViewModelAskTest {
                     model = "local-test",
                 )
 
+                assertEquals("the service you set up", vm.answerService())
                 val answer = vm.answerQuestion("why flush brake fluid", moments)
                 assertNotNull(answer)
                 assertEquals(1, answer!!.sentences.size)

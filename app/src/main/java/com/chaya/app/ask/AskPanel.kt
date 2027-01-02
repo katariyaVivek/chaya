@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,15 +49,20 @@ sealed interface AskUiState {
     data object NoMatch : AskUiState
     data class Moments(
         val moments: List<SpokenMoment>,
+        /** The person's AI service as a sentence names it, when one is set up and can be asked; null for none. */
+        val service: String? = null,
         val answerState: AnswerState = AnswerState.None,
     ) : AskUiState
 }
 
-/** State of the optional AI-synthesized grounded answer shown above ranked moments. */
+/** State of the optional AI answer above the moments. Only *Answer with AI* asks for one. */
 sealed interface AnswerState {
     data object None : AnswerState
     data object Loading : AnswerState
     data class Ready(val answer: GroundedAnswer) : AnswerState
+
+    /** The service didn't answer, or nothing it said pointed to a moment. */
+    data object Failed : AnswerState
 }
 
 /**
@@ -68,6 +74,7 @@ sealed interface AnswerState {
 fun AskPanel(
     state: AskUiState,
     onPlayMoment: (SpokenMoment) -> Unit,
+    onAnswer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (state) {
@@ -86,7 +93,7 @@ fun AskPanel(
                         momentCount = state.moments.size,
                     )
                     AnswerState.Loading -> AnsweringCard(momentCount = state.moments.size)
-                    AnswerState.None -> Text(
+                    AnswerState.None, AnswerState.Failed -> Text(
                         text = momentCountLabel(state.moments.size),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -99,8 +106,43 @@ fun AskPanel(
                         onClick = { onPlayMoment(moment) },
                     )
                 }
+                val offered = state.answerState == AnswerState.None || state.answerState == AnswerState.Failed
+                if (state.service != null && offered) {
+                    AnswerOffer(
+                        service = state.service,
+                        failed = state.answerState == AnswerState.Failed,
+                        onAnswer = onAnswer,
+                    )
+                }
             }
         }
+    }
+}
+
+/** *Answer with AI*, with what it sends and to whom said before it is pressed. */
+@Composable
+private fun AnswerOffer(service: String, failed: Boolean, onAnswer: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (failed) {
+            Text(
+                text = "No answer came back that these moments support.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.politeLiveRegion(),
+            )
+        }
+        OutlinedButton(
+            onClick = onAnswer,
+            shape = CircleShape,
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = MinTouchTarget),
+        ) {
+            Text(if (failed) "Try again" else "Answer with AI", style = MaterialTheme.typography.labelLarge)
+        }
+        Text(
+            text = "Sends your question and up to a minute of speech around each moment to $service. Titles aren't sent.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

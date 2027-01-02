@@ -19,11 +19,11 @@ object AskQuery {
         val maxEdits: Int,
     )
 
-    private val QUESTION_STARTERS = setOf(
-        "who", "what", "where", "when", "why", "how", "which", "whom", "whose",
-        "can", "could", "should", "would", "does", "do", "did", "is", "are", "was", "were",
-        "explain", "tell", "show", "find",
-    )
+    /**
+     * What a question opens with. Words that as often open a title ("is", "do", "show", "find") are left out: what is
+     * taken for a question leaves the ordinary search, so only a clear one is.
+     */
+    private val QUESTION_STARTERS = setOf("who", "what", "where", "when", "why", "how", "which", "whom", "whose")
 
     private val STOP_WORDS = setOf(
         // Question & meta words
@@ -55,8 +55,9 @@ object AskQuery {
     )
 
     /**
-     * Whether [query] should open the inline Library question-answering panel instead of
-     * staying in short keyword mode ([com.chaya.app.downloads.SaidRow]).
+     * Whether [query] is clearly a question, by its question mark or its first word, and opens the answer panel.
+     * Any other words, however many, stay in the ordinary search of titles and lines said
+     * ([com.chaya.app.downloads.SaidRow]).
      */
     fun isQuestion(query: String): Boolean {
         val trimmed = query.trim { Subtitles.isSpace(it) }
@@ -66,8 +67,7 @@ object AskQuery {
         val content = parse(trimmed)
         if (content.isEmpty()) return false
         if ('?' in trimmed) return true
-        if (rawTokens.size >= 2 && rawTokens.first() in QUESTION_STARTERS) return true
-        return rawTokens.size >= 3
+        return rawTokens.size >= 2 && rawTokens.first() in QUESTION_STARTERS
     }
 
     /**

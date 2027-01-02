@@ -247,8 +247,9 @@ fun AiModelContent(
         ) {
             InUse(settings, keySaved, savedKeys, own)
             Text(
-                "Translation and highlights use the service chosen here, with its model: one you have a key for, or a " +
-                    "model on a PC in your home. Chaya sends a video's subtitles to it only when you ask for one of them. " +
+                "Translation, highlights and answers in the Library use the service chosen here, with its model: one you " +
+                    "have a key for, or a model on a PC in your home. Chaya sends a video's subtitles to it, or for an " +
+                    "answer parts of several videos' subtitles, only when you ask for one of them. " +
                     "Keys are kept for each service, so you can switch between them.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -12,6 +12,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chaya.app.ChayaApplication
 import com.chaya.app.ai.AiResult
+import com.chaya.app.ai.AiService
+import com.chaya.app.ai.Endpoint
 import com.chaya.app.ask.AskAnswerer
 import com.chaya.app.ask.AskVideo
 import com.chaya.app.ask.GroundedAnswer
@@ -241,17 +243,27 @@ class DownloadsViewModel @JvmOverloads constructor(
             passageIndex.search(query, among)
         }
 
+    /** The person's AI service, its model and the address with its key; null when one of them is missing. */
+    private fun answerModel(): Triple<AiService, String, Endpoint>? {
+        val settings = app.aiKeys.settings
+        val service = settings.service() ?: return null
+        val model = settings.model?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val endpoint = (app.aiKeys.endpoint(settings) as? AiResult.Done)?.value ?: return null
+        return Triple(service, model, endpoint)
+    }
+
+    /** Who *Answer with AI* would send to, as a sentence names it; null when no AI model is ready, so it isn't offered. */
+    suspend fun answerService(): String? = withContext(Dispatchers.IO) {
+        answerModel()?.let { (service) -> if (service.id == AiService.CUSTOM) "the service you set up" else service.name }
+    }
+
     /**
-     * Requests a concise, citation-verified grounded answer from the user's configured AI model
-     * when [app.aiKeys] has a ready endpoint and [moments] is non-empty. Only invoked when the
-     * user presses Search, never while typing.
+     * A short answer to [query] from the person's own AI model, every sentence of it pointing to one of [moments]; null
+     * when there is none. Sends the question and the words of the moments, so only *Answer with AI* may call it.
      */
     suspend fun answerQuestion(query: String, moments: List<SpokenMoment>): GroundedAnswer? {
         if (moments.isEmpty()) return null
-        val settings = app.aiKeys.settings
-        if (!settings.chosen) return null
-        val model = settings.model?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val endpoint = (app.aiKeys.endpoint(settings) as? AiResult.Done)?.value ?: return null
+        val (_, model, endpoint) = withContext(Dispatchers.IO) { answerModel() } ?: return null
         return askAnswerer.answer(endpoint, model, query, moments)
     }
 

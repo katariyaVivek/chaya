@@ -5,7 +5,6 @@ import com.chaya.app.ai.AiResult
 import com.chaya.app.ai.Ask
 import com.chaya.app.ai.Endpoint
 import com.chaya.app.subtitles.Subtitles
-import java.util.Locale
 
 /**
  * Verifies that every sentence in an AI-generated answer carries at least one valid moment
@@ -154,15 +153,15 @@ class AskAnswerer(private val client: AiClient) {
                 "such as [1] or [1][2]. " +
                 "Do not include any sentence that is not directly supported by a moment, and do not invent information."
 
+        /**
+         * The question and the words of each moment under its number, and nothing else: no title, time or address says
+         * which video they are from.
+         */
         internal fun buildUserPrompt(query: String, moments: List<SpokenMoment>): String = buildString {
             append("Question: ").append(query.trim()).append("\n\n")
             append("Spoken moments:\n")
             for (m in moments) {
-                val sec = m.playAtMs / 1000
-                val stamp = String.format(Locale.ROOT, "%d:%02d", sec / 60, sec % 60)
-                append("[").append(m.rank).append("] ")
-                append(m.videoTitle).append(" (").append(stamp).append("): ")
-                append(m.passageText).append("\n")
+                append("[").append(m.rank).append("] ").append(m.passageText).append("\n")
             }
             append("\nAnswer concisely in 1 to 3 sentences, citing [1]..[")
             append(moments.size)

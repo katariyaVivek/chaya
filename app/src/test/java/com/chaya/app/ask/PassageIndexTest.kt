@@ -37,7 +37,11 @@ class PassageIndexTest {
         assertTrue(AskQuery.isQuestion("why bread rests"))
         assertTrue(AskQuery.isQuestion("how do you season cast iron"))
         assertTrue(AskQuery.isQuestion("bread?"))
-        assertTrue(AskQuery.isQuestion("gluten bench rest dough"))
+        // Words that ask nothing, however many, are an ordinary search
+        assertFalse(AskQuery.isQuestion("gluten bench rest dough"))
+        assertFalse(AskQuery.isQuestion("sourdough bread tutorial"))
+        assertFalse(AskQuery.isQuestion("happy birthday my friend"))
+        assertFalse(AskQuery.isQuestion("do not disturb"))
         // Only stop words -> not a valid question
         assertFalse(AskQuery.isQuestion("who is it?"))
     }

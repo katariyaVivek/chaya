@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -130,8 +131,12 @@ class AskAnswererTest {
         val request = server.takeRequest()
         val sentBody = request.body.readUtf8()
         assertTrue("Prompt should include the question", "Why does bread need to rest?" in sentBody)
-        assertTrue("Prompt should include moment [1]", "[1] Artisan Loaf Proofing Guide" in sentBody)
-        assertTrue("Prompt should include moment [2]", "[2] Bakery Crust Science" in sentBody)
+        assertTrue("Prompt should include moment [1]", "[1] Wait twenty minutes before shaping." in sentBody)
+        assertTrue("Prompt should include moment [2]", "[2] Set the hot loaf on a wire rack." in sentBody)
+        // What the privacy policy and the button say isn't sent
+        for (kept in listOf("Artisan Loaf Proofing Guide", "Bakery Crust Science", "0:47", "2:44")) {
+            assertFalse("The prompt must not include $kept", kept in sentBody)
+        }
     }
 
     @Test

@@ -156,6 +156,7 @@ class AskPanelTest {
         tasks: List<DownloadTask> = listOf(sourdough, bike, photo),
         askMoments: (suspend (String, List<DownloadTask>, Set<Long>) -> List<SpokenMoment>)? = null,
         answerQuestion: (suspend (String, List<SpokenMoment>) -> GroundedAnswer?)? = null,
+        answerService: String? = "OpenAI".takeIf { answerQuestion != null },
         searchLines: (suspend (String, List<DownloadTask>, Set<Long>, LineSearch.Reach) -> LineSearch.Results)? = null,
         fontScale: Float = 1f,
     ) {
@@ -180,6 +181,7 @@ class AskPanelTest {
                         searchLines = searchLines,
                         askMoments = effectiveAsk,
                         answerQuestion = answerQuestion,
+                        answerService = { answerService },
                     )
                 }
             }
@@ -206,7 +208,7 @@ class AskPanelTest {
     }
 
     @Test
-    fun `configured AI is never called while typing and synthesizes grounded answer only on Search`() {
+    fun `nothing is sent while typing or on Search, only by Answer with AI`() {
         writeTranscripts()
         val server = MockWebServer()
         server.enqueue(
@@ -254,8 +256,15 @@ class AskPanelTest {
             // Critical invariant: AI must NOT be called while typing
             assertEquals(0, server.requestCount)
 
-            // Pressing IME Search triggers AI synthesis
+            // Nor by the keyboard's Search, which an ordinary search ends with too
             composeRule.onNode(hasSetTextAction()).performImeAction()
+            composeRule.waitForIdle()
+            assertEquals(0, server.requestCount)
+            composeRule.onNodeWithText("Answering", substring = true).assertDoesNotExist()
+
+            // The button says what it sends, and to whom
+            composeRule.onNodeWithText("up to a minute of speech around each moment to OpenAI", substring = true).assertExists()
+            composeRule.onNodeWithText("Answer with AI").performClick()
             composeRule.waitUntil(5_000) {
                 composeRule.onAllNodesWithText("Answer · 1 moment").fetchSemanticsNodes().isNotEmpty()
             }
@@ -284,7 +293,7 @@ class AskPanelTest {
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithText("1 moment").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNode(hasSetTextAction()).performImeAction()
+        composeRule.onNodeWithText("Answer with AI").performClick()
         composeRule.waitUntil(5_000) { calls.get() == 1 }
 
         // User changes query to a different question before the first answer resolves
@@ -302,7 +311,7 @@ class AskPanelTest {
     }
 
     @Test
-    fun `AI HTTP failure falls back silently to ranked spoken moments`() {
+    fun `a failed answer says so, offers another try and keeps the moments`() {
         writeTranscripts()
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(500).setBody("server error"))
@@ -331,11 +340,13 @@ class AskPanelTest {
                 composeRule.onAllNodesWithText("1 moment").fetchSemanticsNodes().isNotEmpty()
             }
 
-            composeRule.onNode(hasSetTextAction()).performImeAction()
-            composeRule.waitUntil(5_000) { server.requestCount == 1 }
-            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Answer with AI").performClick()
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithText("No answer came back that these moments support.").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Try again").assertExists()
 
-            // No Answer card, no error dialog, moments remain visible and playable
+            // No Answer card, and the moments remain visible and playable
             composeRule.onNodeWithText("Answer ·", substring = true).assertDoesNotExist()
             composeRule.onNode(hasText("turn the barrel adjuster counterclockwise", substring = true)).assertIsDisplayed()
             composeRule.onNode(hasText("turn the barrel adjuster counterclockwise", substring = true)).performClick()
@@ -428,6 +439,7 @@ class AskPanelTest {
                         index.search(question, among)
                     },
                     answerQuestion = { _, _ -> gate.await() },
+                    answerService = { "OpenAI" },
                 )
             }
         }
@@ -436,7 +448,7 @@ class AskPanelTest {
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithText("1 moment").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNode(hasSetTextAction()).performImeAction()
+        composeRule.onNodeWithText("Answer with AI").performClick()
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithText("Answering… · 1 moment").fetchSemanticsNodes().isNotEmpty()
         }
@@ -451,6 +463,54 @@ class AskPanelTest {
             composeRule.onAllNodesWithText("Answer · 1 moment").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, ranked.get())
+    }
+
+    @Test
+    fun `without an AI model the moments come with nothing to send`() {
+        writeTranscripts()
+        show(answerQuestion = { _, _ -> error("nothing may be asked") }, answerService = null)
+
+        composeRule.onNodeWithContentDescription("Search downloads").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("why does dough fight back during shaping")
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("1 moment").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Answer with AI").assertDoesNotExist()
+    }
+
+    @Test
+    fun `several words that ask nothing stay an ordinary search, lines said and all`() {
+        writeTranscripts()
+        val lines = LineSearch(subtitlesDir)
+        show(
+            askMoments = { _, _, _ -> error("not a question") },
+            searchLines = { query, finished, among, reach ->
+                lines.refresh(finished.map { LineSearch.Video(it.id, displayTitle(it)) })
+                lines.search(query, among, reach)
+            },
+        )
+
+        composeRule.onNodeWithContentDescription("Search downloads").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("skip the bench rest")
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Said once in 1 video").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun `a question whose words are a video's title isn't told that nothing answers it`() {
+        val titled = task(7L, "How to Fold a Fitted Sheet")
+        show(tasks = listOf(titled))
+
+        composeRule.onNodeWithContentDescription("Search downloads").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("how to fold a fitted sheet")
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Saved in Library").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.mainClock.advanceTimeBy(2_000)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("No saved video answers this question").assertDoesNotExist()
+        composeRule.onNodeWithText("How to Fold a Fitted Sheet", substring = true).assertExists()
     }
 
     @Test
