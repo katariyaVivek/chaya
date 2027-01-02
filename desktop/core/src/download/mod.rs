@@ -9,6 +9,7 @@ pub mod names;
 pub mod pieces;
 pub mod plan;
 pub mod stream;
+pub mod torrent;
 
 #[cfg(test)]
 pub(crate) mod testserver;

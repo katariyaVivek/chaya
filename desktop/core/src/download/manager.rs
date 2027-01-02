@@ -41,6 +41,7 @@ use super::join::Joiner;
 use super::names;
 use super::pieces;
 use super::stream;
+use super::torrent::{self, RqbitDownloader, TorrentCallbacks, TorrentDownloader, TorrentOutcome};
 use crate::own;
 
 pub const AT_ONCE: usize = 3;
@@ -141,6 +142,10 @@ pub enum Step {
     Joining,
     /// A stream that arrived whole, being copied into an MP4.
     Saving,
+    /// Looking for peers for a torrent download.
+    FindingPeers,
+    /// Packing a many-file torrent into a single ZIP.
+    Packing,
 }
 
 impl Task {
@@ -161,10 +166,20 @@ impl Task {
         self.source.url.starts_with("file:")
     }
 
+    /// Whether this task is a BitTorrent magnet download.
+    pub fn is_torrent(&self) -> bool {
+        torrent::link::is_one(&self.source.url)
+    }
+
+    /// Where an unfinished torrent keeps its downloaded `files/` and `resume` metadata (`<path>.files`).
+    pub fn torrent_folder(&self) -> PathBuf {
+        archive::folder_of(&self.path)
+    }
+
     /// Older tasks saved from a video link can be looked up without sign-in.
     pub fn lookup_from(&self) -> Option<LookupFrom> {
         self.lookup_from.clone().or_else(|| {
-            if self.account.is_some() || self.source.session || self.is_own() {
+            if self.account.is_some() || self.source.session || self.is_own() || self.is_torrent() {
                 return None;
             }
             crate::links::match_any_media(&self.page_url).map(|_| LookupFrom::Link { sign_in: false })
@@ -312,6 +327,16 @@ pub struct NewArchive {
     /// The name it is saved as ("someone (Instagram).zip"); made unique in `folder`.
     pub file_name: String,
     pub folder: PathBuf,
+}
+
+/// A BitTorrent magnet link to save in `folder`.
+#[derive(Clone, Debug)]
+pub struct NewTorrent {
+    pub magnet: String,
+    pub title: Option<String>,
+    pub page_url: String,
+    pub folder: PathBuf,
+    pub thumbnail: Option<String>,
 }
 
 /// One video queued from a playlist or channel before its stream address is looked up.
@@ -477,6 +502,10 @@ struct Inner {
     deferred_resolver: Mutex<Option<DeferredResolver>>,
     /// Bounds concurrent deferred video lookups so a large playlist looks up only a few at once.
     deferred_sem: Arc<Semaphore>,
+    /// Embedded BitTorrent engine (lazy session: starts on first active torrent, closes when the last stops).
+    torrents: Mutex<Arc<dyn TorrentDownloader>>,
+    #[cfg(test)]
+    torrent_free_bytes: Mutex<Option<TorrentFreeBytesHook>>,
     #[cfg(test)]
     save_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -523,6 +552,8 @@ type DeleteLeftoversHook = Arc<dyn Fn(&Task) + Send + Sync>;
 type TaskHook = Arc<dyn Fn(&Task) + Send + Sync>;
 #[cfg(test)]
 type SaveRenameHook = Arc<dyn Fn(&Path, &Path, &[Task]) -> std::io::Result<()> + Send + Sync>;
+#[cfg(test)]
+type TorrentFreeBytesHook = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
 #[derive(Debug, PartialEq, Eq)]
 enum FinishOutcome {
@@ -638,6 +669,9 @@ impl Manager {
                 lister: Mutex::new(None),
                 deferred_resolver: Mutex::new(None),
                 deferred_sem: Arc::new(Semaphore::new(DEFERRED_LOOKUPS_AT_ONCE.min(at_once.max(1)))),
+                torrents: Mutex::new(Arc::new(RqbitDownloader::new(true))),
+                #[cfg(test)]
+                torrent_free_bytes: Mutex::new(None),
                 #[cfg(test)]
                 save_count: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
@@ -702,6 +736,16 @@ impl Manager {
     /// Sets what looks up deferred playlist videos when their turn in the queue arrives.
     pub fn set_deferred_resolver(&self, resolver: DeferredResolver) {
         *lock(&self.inner.deferred_resolver) = Some(resolver);
+    }
+
+    /// Replaces the BitTorrent engine (for example with `RqbitDownloader::local_only()` in tests).
+    pub fn set_torrent_downloader(&self, downloader: Arc<dyn TorrentDownloader>) {
+        *lock(&self.inner.torrents) = downloader;
+    }
+
+    #[cfg(test)]
+    fn set_torrent_free_bytes(&self, hook: Option<TorrentFreeBytesHook>) {
+        *lock(&self.inner.torrent_free_bytes) = hook;
     }
 
     #[cfg(test)]
@@ -813,6 +857,58 @@ impl Manager {
             None,
             |_| {},
         )
+    }
+
+    /// Queues a BitTorrent magnet download, deduplicating by canonical info hash (hex or Base32).
+    /// Returns `(task, true)` when newly queued, or `(existing, false)` when a task with the same info hash
+    /// is already present.
+    pub fn add_torrent(&self, new: NewTorrent) -> Result<(Task, bool), DownloadError> {
+        let hash = torrent::link::id_of(&new.magnet).ok_or(DownloadError::InvalidTorrent)?;
+        let title = new
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .or_else(|| torrent::link::name_in(&new.magnet))
+            .unwrap_or_else(|| "Torrent".into());
+        let file_name = names::file_name(&title, None, "");
+        let task = {
+            let running = lock(&self.inner.running);
+            let mut tasks = lock(&self.inner.tasks);
+            if let Some(existing) =
+                tasks.iter().find(|t| torrent::link::id_of(&t.source.url).as_deref() == Some(hash.as_str()))
+            {
+                return Ok((existing.clone(), false));
+            }
+            let taken = reserved_file_names(&tasks, &running, None);
+            let id = self.next_id();
+            let task = new_task(
+                id,
+                NewDownload {
+                    title,
+                    page_url: new.page_url,
+                    lookup_from: None,
+                    choice: "Torrent".into(),
+                    kind: Kind::File,
+                    file_name,
+                    folder: new.folder,
+                    source: Source { url: new.magnet, ..Source::default() },
+                    sound: None,
+                    thumbnail: new.thumbnail,
+                    group: None,
+                    subtitles: None,
+                },
+                None,
+                None,
+                &taken,
+            );
+            tasks.push(task.clone());
+            task
+        };
+        self.changed(task.id);
+        self.pump();
+        Ok((self.get(task.id).unwrap_or(task), true))
     }
 
     pub fn add(&self, new: NewDownload) -> Task {
@@ -1045,7 +1141,7 @@ impl Manager {
                 {
                     lock(&self.inner.retries).insert(id);
                 }
-            } else if error.refused() {
+            } else if error.refused() || (task.is_torrent() && !error.retryable()) {
                 return;
             }
             task.state = State::Queued;
@@ -1169,6 +1265,41 @@ impl Manager {
 
     async fn run(&self, mut task: Task, retry: bool, stop: watch::Receiver<bool>) {
         let mut guard = RunGuard::new(self.clone(), task.id);
+        if task.is_torrent() {
+            let result = self.run_torrent(&mut task, &stop).await;
+            let still_running = !*stop.borrow();
+            if self.get(task.id).is_none() {
+                self.cleanup_leftovers(&task);
+                guard.release();
+                self.pump_async().await;
+                return;
+            }
+            match result {
+                Ok(Outcome::Done) | Ok(Outcome::Stopped) => {}
+                Err(error) if still_running => {
+                    self.set_state_async(task.id, |s| *s == State::Downloading, State::Failed(error)).await;
+                }
+                Err(_) => {}
+            }
+            let cancelled_late = {
+                let mut running = lock(&self.inner.running);
+                let tasks = lock(&self.inner.tasks);
+                let absent = !tasks.iter().any(|t| t.id == task.id);
+                if !absent {
+                    if running.remove(&task.id).is_some() && running.is_empty() {
+                        self.inner.idle.notify_all();
+                    }
+                    guard.mark_released();
+                }
+                absent
+            };
+            if cancelled_late {
+                self.cleanup_leftovers(&task);
+                guard.release();
+            }
+            self.pump_async().await;
+            return;
+        }
         let result = self.transfer(&mut task, retry, &stop).await;
         // Recompute after transfer because resolving a deferred task updates `task.path` to the final filename.
         let part = task.part_path();
@@ -1380,6 +1511,340 @@ impl Manager {
             self.notify_changed(id);
         }
         outcome
+    }
+
+    fn free_bytes_for(&self, folder: &Path) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.inner.torrent_free_bytes).clone() {
+            return hook(folder);
+        }
+        torrent::files::free_bytes(folder)
+    }
+
+    async fn run_torrent(&self, task: &mut Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+        prepare_folder(&task.path).await?;
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+
+        let downloader = lock(&self.inner.torrents).clone();
+        let folder = task.torrent_folder();
+        let save_dir = task.path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let id = task.id;
+
+        let found_manager = self.clone();
+        let found_stop = stop.clone();
+        let found_dir = save_dir.clone();
+        let found = Box::new(move |name: &str, total: u64, here: u64| -> Result<(), DownloadError> {
+            let needed = total.saturating_sub(here).saturating_add(torrent::files::MIN_FREE_BYTES_TO_START);
+            if let Some(free) = found_manager.free_bytes_for(&found_dir) {
+                if free < needed {
+                    return Err(DownloadError::StorageFull);
+                }
+            }
+            if *found_stop.borrow() {
+                return Ok(());
+            }
+            let updated = {
+                let mut tasks = lock(&found_manager.inner.tasks);
+                match tasks.iter_mut().find(|t| t.id == id && t.state == State::Downloading) {
+                    Some(current) => {
+                        if current.title == "Torrent" && !name.trim().is_empty() {
+                            current.title = name.trim().to_string();
+                        }
+                        current.total = Some(total);
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if updated {
+                found_manager.save();
+                found_manager.notify_changed(id);
+            }
+            Ok(())
+        });
+
+        let prog_manager = self.clone();
+        let prog_stop = stop.clone();
+        let progress = Box::new(move |done: u64, total: Option<u64>, peers: usize| {
+            if *prog_stop.borrow() {
+                return;
+            }
+            let (reported_total, step_changed) = {
+                let mut tasks = lock(&prog_manager.inner.tasks);
+                let Some(current) = tasks.iter_mut().find(|t| t.id == id && t.state == State::Downloading) else {
+                    return;
+                };
+                current.done = done;
+                if let Some(total) = total {
+                    current.total = Some(total);
+                }
+                let next_step = if peers == 0 { Some(Step::FindingPeers) } else { None };
+                let changed = current.step != next_step;
+                current.step = next_step;
+                (current.total, changed)
+            };
+            if step_changed {
+                prog_manager.notify_changed(id);
+            }
+            (prog_manager.inner.listener)(Event::Progress { id, done, total: reported_total, bytes_per_second: 0 });
+        });
+
+        let outcome =
+            downloader.download(&task.source.url, &folder, stop.clone(), TorrentCallbacks { found, progress }).await?;
+        if outcome == TorrentOutcome::Stopped {
+            return Ok(Outcome::Stopped);
+        }
+        // Sharing has already stopped. Re-check cancellation before committing completed files.
+        let Some(latest) = self.get(task.id) else {
+            return Ok(Outcome::Stopped);
+        };
+        *task = latest;
+        self.finish_torrent(task, &folder, stop).await
+    }
+
+    async fn finish_torrent(
+        &self,
+        task: &Task,
+        folder: &Path,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Outcome, DownloadError> {
+        let files_root = torrent::engine::files_dir(folder);
+        let files = torrent::files::whole_in(&files_root);
+        if files.is_empty() {
+            return Err(DownloadError::NothingToSave);
+        }
+        if torrent::files::need_zip(&files) {
+            return self.finish_torrent_zip(task, folder, &files_root, files, stop).await;
+        }
+        self.commit_torrent_files(task, folder, files).await
+    }
+
+    async fn finish_torrent_zip(
+        &self,
+        task: &Task,
+        folder: &Path,
+        files_root: &Path,
+        files: Vec<PathBuf>,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Outcome, DownloadError> {
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+        {
+            let mut tasks = lock(&self.inner.tasks);
+            if let Some(current) = tasks.iter_mut().find(|t| t.id == task.id && t.state == State::Downloading) {
+                current.step = Some(Step::Packing);
+            } else {
+                return Ok(Outcome::Stopped);
+            }
+        }
+        self.notify_changed(task.id);
+
+        let zip_part = with_suffix(&task.path, ".zip.part");
+        let zip_target = with_suffix(&task.path, ".zip");
+        let pack_root = files_root.to_path_buf();
+        let pack_out = zip_part.clone();
+        let pack_stop = stop.clone();
+        let packed = self
+            .inner
+            .runtime
+            .spawn_blocking(move || torrent::files::pack_zip(&pack_root, &files, &pack_out, || *pack_stop.borrow()))
+            .await
+            .map_err(|_| DownloadError::CantWrite)??;
+        if packed == Packed::Stopped || self.get(task.id).is_none() {
+            let _ = std::fs::remove_file(&zip_part);
+            return Ok(Outcome::Stopped);
+        }
+
+        let target = {
+            let mut running = lock(&self.inner.running);
+            let mut tasks = lock(&self.inner.tasks);
+            let Some(index) = tasks
+                .iter()
+                .position(|t| t.id == task.id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+            else {
+                let _ = std::fs::remove_file(&zip_part);
+                return Ok(Outcome::Stopped);
+            };
+            let taken = reserved_file_names(&tasks, &running, Some(task.id));
+            let target = finish_with_taken(&zip_part, &zip_target, &taken)?;
+            tasks[index].path = target.clone();
+            tasks[index].kind = Kind::Archive;
+            if let Some(entry) = running.get_mut(&task.id) {
+                entry.finishing = true;
+            }
+            target
+        };
+        mark_from_the_web(&target);
+
+        let manager = self.clone();
+        let id = task.id;
+        let folder = folder.to_path_buf();
+        let size = file_size(&target);
+        let ended = now();
+        let commit = self
+            .inner
+            .runtime
+            .spawn_blocking(move || {
+                let apply = |t: &mut Task| {
+                    t.path = target.clone();
+                    t.kind = Kind::Archive;
+                    t.step = None;
+                    t.done = size;
+                    t.total = Some(size);
+                    t.ended = Some(ended);
+                    t.state = State::Completed;
+                };
+                let _guard = lock(&manager.inner.save_lock);
+                let mut snapshot = lock(&manager.inner.tasks).clone();
+                let Some(saved) = snapshot
+                    .iter_mut()
+                    .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+                else {
+                    return CommitOutcome::Cancelled;
+                };
+                apply(saved);
+                if let Err(err) = manager.save_tasks(&snapshot) {
+                    return CommitOutcome::SaveFailed(DownloadError::from_io(&err));
+                }
+                let _ = std::fs::remove_dir_all(&folder);
+                let mut tasks = lock(&manager.inner.tasks);
+                let Some(current) = tasks
+                    .iter_mut()
+                    .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+                else {
+                    return CommitOutcome::Cancelled;
+                };
+                apply(current);
+                CommitOutcome::Committed
+            })
+            .await
+            .unwrap_or(CommitOutcome::SaveFailed(DownloadError::CantWrite));
+
+        match commit {
+            CommitOutcome::Committed => {
+                self.notify_changed(task.id);
+                self.notify_subtitles_settled(task.id);
+                Ok(Outcome::Done)
+            }
+            CommitOutcome::Cancelled => Ok(Outcome::Stopped),
+            CommitOutcome::SaveFailed(err) => Err(err),
+        }
+    }
+
+    async fn commit_torrent_files(
+        &self,
+        task: &Task,
+        folder: &Path,
+        files: Vec<PathBuf>,
+    ) -> Result<Outcome, DownloadError> {
+        {
+            let mut running = lock(&self.inner.running);
+            let tasks = lock(&self.inner.tasks);
+            if !tasks
+                .iter()
+                .any(|t| t.id == task.id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+            {
+                return Ok(Outcome::Stopped);
+            }
+            if let Some(entry) = running.get_mut(&task.id) {
+                entry.finishing = true;
+            }
+        }
+
+        let album = files.len() > 1 && torrent::files::are_pictures(&files);
+        let group = album.then(|| format!("{}\n{}", task.source.url, task.id));
+        let base_name = if !task.title.trim().is_empty() {
+            task.title.clone()
+        } else {
+            task.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Torrent".into())
+        };
+        let ended = now();
+        let total_files = files.len();
+
+        let mut completed = Vec::with_capacity(total_files);
+        for (index, file) in files.iter().enumerate() {
+            let kind = torrent::files::kind_of(file);
+            if kind == Kind::File {
+                mark_from_the_web(file);
+            }
+            let size = file_size(file);
+            let title = if album {
+                format!("{base_name} ({} of {total_files})", index + 1)
+            } else {
+                file.file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| file.file_name().and_then(|s| s.to_str()))
+                    .unwrap_or(&base_name)
+                    .to_string()
+            };
+            let id = if index == 0 { task.id } else { self.next_id() };
+            let mut entry = task.clone();
+            entry.id = id;
+            entry.title = title;
+            entry.kind = kind;
+            entry.path = file.clone();
+            entry.thumbnail = if index == 0 { task.thumbnail.clone() } else { None };
+            entry.group = group.clone();
+            entry.state = State::Completed;
+            entry.done = size;
+            entry.total = Some(size);
+            entry.ended = Some(ended);
+            entry.step = None;
+            completed.push(entry);
+        }
+
+        let ids: Vec<u64> = completed.iter().map(|t| t.id).collect();
+        let manager = self.clone();
+        let primary_id = task.id;
+        let resume = torrent::engine::resume_file(folder);
+        let commit = self
+            .inner
+            .runtime
+            .spawn_blocking(move || {
+                let _guard = lock(&manager.inner.save_lock);
+                let mut snapshot = lock(&manager.inner.tasks).clone();
+                let Some(pos) = snapshot.iter().position(|t| {
+                    t.id == primary_id && matches!(t.state, State::Downloading | State::Paused | State::Queued)
+                }) else {
+                    return CommitOutcome::Cancelled;
+                };
+                snapshot[pos] = completed[0].clone();
+                snapshot.extend(completed[1..].iter().cloned());
+                if let Err(err) = manager.save_tasks(&snapshot) {
+                    return CommitOutcome::SaveFailed(DownloadError::from_io(&err));
+                }
+                let _ = std::fs::remove_file(&resume);
+                let mut tasks = lock(&manager.inner.tasks);
+                let Some(pos) = tasks.iter().position(|t| {
+                    t.id == primary_id && matches!(t.state, State::Downloading | State::Paused | State::Queued)
+                }) else {
+                    return CommitOutcome::Cancelled;
+                };
+                tasks[pos] = completed[0].clone();
+                tasks.extend(completed.into_iter().skip(1));
+                CommitOutcome::Committed
+            })
+            .await
+            .unwrap_or(CommitOutcome::SaveFailed(DownloadError::CantWrite));
+
+        match commit {
+            CommitOutcome::Committed => {
+                for id in ids {
+                    self.notify_changed(id);
+                    self.notify_subtitles_settled(id);
+                }
+                Ok(Outcome::Done)
+            }
+            CommitOutcome::Cancelled => Ok(Outcome::Stopped),
+            CommitOutcome::SaveFailed(err) => Err(err),
+        }
     }
 
     async fn transfer(
@@ -2325,8 +2790,11 @@ fn delete_leftovers(task: &Task) {
     for file in task.leftovers() {
         let _ = std::fs::remove_file(file);
     }
-    if task.account.is_some() {
+    if task.account.is_some() || (task.is_torrent() && task.state != State::Completed) {
         let _ = std::fs::remove_dir_all(archive::folder_of(&task.path));
+    }
+    if task.is_torrent() {
+        let _ = std::fs::remove_file(with_suffix(&task.path, ".zip.part"));
     }
 }
 
@@ -2346,7 +2814,7 @@ fn sweep_completed_leftovers(tasks: &[Task]) {
             for file in task.leftovers() {
                 protected_files.insert(path_key(&file));
             }
-            if task.account.is_some() {
+            if task.account.is_some() || task.is_torrent() {
                 protected_dirs.insert(path_key(&archive::folder_of(&task.path)));
             }
         }
@@ -13380,5 +13848,472 @@ exec sleep 60
         std::fs::write(&store, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
         let legacy = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
         assert_eq!(legacy.get(id).unwrap().deferred, None);
+    }
+
+    mod torrent_tests {
+        use super::*;
+        use std::net::{Ipv4Addr, SocketAddr};
+        use std::sync::atomic::AtomicBool;
+
+        async fn start_local_seeder(seed_root: &Path, target: &Path) -> (Arc<librqbit::Session>, String, String) {
+            let seeder = librqbit::Session::new_with_opts(
+                seed_root.to_path_buf(),
+                librqbit::SessionOptions {
+                    dht: None,
+                    disable_local_service_discovery: true,
+                    persistence: None,
+                    listen: Some(librqbit::ListenerOptions {
+                        mode: librqbit::ListenerMode::TcpOnly,
+                        listen_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                        enable_upnp_port_forwarding: false,
+                        ipv4_only: true,
+                        ..librqbit::ListenerOptions::default()
+                    }),
+                    ipv4_only: true,
+                    ..librqbit::SessionOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+            let (created, _handle) = seeder.create_and_serve_torrent(target, Default::default()).await.unwrap();
+            let addr = seeder.listen_addr().expect("seeder listen addr");
+            let hash_hex = created.info_hash().as_string();
+            let magnet =
+                format!("magnet:?xt=urn:btih:{hash_hex}&dn=Local+Seed&ws=https://blocked.example/seed&x.pe={addr}");
+            (seeder, hash_hex, magnet)
+        }
+
+        fn hex_to_base32(hex: &str) -> String {
+            const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+            let bytes: Vec<u8> =
+                (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+            let mut out = String::new();
+            let mut buf: u32 = 0;
+            let mut bits: u8 = 0;
+            for b in bytes {
+                buf = (buf << 8) | u32::from(b);
+                bits += 8;
+                while bits >= 5 {
+                    bits -= 5;
+                    out.push(ALPHABET[((buf >> bits) & 0x1f) as usize] as char);
+                }
+            }
+            out
+        }
+
+        #[tokio::test]
+        async fn torrent_first_start_downloads_from_local_peer_and_deduplicates_hex_and_base32() {
+            let dir = tempfile::tempdir().unwrap();
+            let seed_dir = dir.path().join("seed");
+            let dl_dir = dir.path().join("downloads");
+            std::fs::create_dir_all(&seed_dir).unwrap();
+            let payload = b"chaya local torrent payload! ".repeat(256);
+            let seed_file = seed_dir.join("sample.txt");
+            std::fs::write(&seed_file, &payload).unwrap();
+
+            let (seeder, hash_hex, magnet) = start_local_seeder(&seed_dir, &seed_file).await;
+            let downloader = Arc::new(RqbitDownloader::local_only());
+            let store = dir.path().join("downloads.json");
+            let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+            manager.set_torrent_downloader(downloader.clone());
+
+            let (task, added) = manager
+                .add_torrent(NewTorrent {
+                    magnet: magnet.clone(),
+                    title: None,
+                    page_url: String::new(),
+                    folder: dl_dir.clone(),
+                    thumbnail: None,
+                })
+                .unwrap();
+            assert!(added);
+
+            // Adding the same torrent with a Base32 info hash deduplicates to the existing task.
+            let b32_magnet = format!("magnet:?xt=urn:btih:{}&dn=Duplicate", hex_to_base32(&hash_hex));
+            let (dup, added_dup) = manager
+                .add_torrent(NewTorrent {
+                    magnet: b32_magnet,
+                    title: None,
+                    page_url: String::new(),
+                    folder: dl_dir,
+                    thumbnail: None,
+                })
+                .unwrap();
+            assert!(!added_dup);
+            assert_eq!(dup.id, task.id);
+
+            wait_not_running(&manager, task.id).await;
+            let done = manager.get(task.id).unwrap();
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(done.kind, Kind::File);
+            assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+            assert!(!downloader.is_online(), "session must shut down immediately on completion");
+
+            seeder.stop().await;
+        }
+
+        #[tokio::test]
+        async fn torrent_pause_and_resume_with_local_peer() {
+            let dir = tempfile::tempdir().unwrap();
+            let seed_dir = dir.path().join("seed");
+            let dl_dir = dir.path().join("downloads");
+            std::fs::create_dir_all(&seed_dir).unwrap();
+            let payload = b"pause and resume local peer! ".repeat(256);
+            let seed_file = seed_dir.join("movie.mp4");
+            std::fs::write(&seed_file, &payload).unwrap();
+
+            let (seeder, _hash_hex, magnet) = start_local_seeder(&seed_dir, &seed_file).await;
+
+            // Wrap RqbitDownloader so the first attempt pauses deterministically while active,
+            // and the second attempt (after resume) completes from the real local peer.
+            struct PauseOnceDownloader {
+                inner: Arc<RqbitDownloader>,
+                paused_once: AtomicBool,
+                entered_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+            }
+            impl TorrentDownloader for PauseOnceDownloader {
+                fn download<'a>(
+                    &'a self,
+                    magnet: &'a str,
+                    folder: &'a Path,
+                    mut stop: watch::Receiver<bool>,
+                    callbacks: TorrentCallbacks,
+                ) -> Pin<Box<dyn Future<Output = Result<TorrentOutcome, DownloadError>> + Send + 'a>> {
+                    Box::pin(async move {
+                        if !self.paused_once.swap(true, Ordering::SeqCst) {
+                            if let Some(tx) = lock(&self.entered_tx).take() {
+                                let _ = tx.send(());
+                            }
+                            http::until_stopped(&mut stop).await;
+                            return Ok(TorrentOutcome::Stopped);
+                        }
+                        self.inner.download(magnet, folder, stop, callbacks).await
+                    })
+                }
+                fn is_online(&self) -> bool {
+                    self.inner.is_online()
+                }
+            }
+
+            let inner = Arc::new(RqbitDownloader::local_only());
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let wrapped = Arc::new(PauseOnceDownloader {
+                inner: inner.clone(),
+                paused_once: AtomicBool::new(false),
+                entered_tx: Mutex::new(Some(entered_tx)),
+            });
+
+            let store = dir.path().join("downloads.json");
+            let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+            manager.set_torrent_downloader(wrapped);
+
+            let (task, _) = manager
+                .add_torrent(NewTorrent {
+                    magnet,
+                    title: None,
+                    page_url: String::new(),
+                    folder: dl_dir,
+                    thumbnail: None,
+                })
+                .unwrap();
+
+            entered_rx.await.unwrap();
+            manager.pause(task.id);
+            wait_not_running(&manager, task.id).await;
+            assert_eq!(manager.get(task.id).unwrap().state, State::Paused);
+            assert!(!inner.is_online());
+
+            manager.resume(task.id);
+            wait_not_running(&manager, task.id).await;
+            let done = manager.get(task.id).unwrap();
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(done.kind, Kind::Video);
+            assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+            assert!(!inner.is_online());
+
+            seeder.stop().await;
+        }
+
+        #[tokio::test]
+        async fn torrent_try_again_after_storage_full_succeeds_from_local_peer() {
+            let dir = tempfile::tempdir().unwrap();
+            let seed_dir = dir.path().join("seed");
+            let dl_dir = dir.path().join("downloads");
+            std::fs::create_dir_all(&seed_dir).unwrap();
+            let payload = b"retry after storage full! ".repeat(256);
+            let seed_file = seed_dir.join("track.mp3");
+            std::fs::write(&seed_file, &payload).unwrap();
+
+            let (seeder, _hash_hex, magnet) = start_local_seeder(&seed_dir, &seed_file).await;
+            let downloader = Arc::new(RqbitDownloader::local_only());
+            let store = dir.path().join("downloads.json");
+            let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+            manager.set_torrent_downloader(downloader.clone());
+            // Simulate less than 50 MiB free space.
+            manager.set_torrent_free_bytes(Some(Arc::new(|_| Some(1024))));
+
+            let (task, _) = manager
+                .add_torrent(NewTorrent {
+                    magnet,
+                    title: None,
+                    page_url: String::new(),
+                    folder: dl_dir,
+                    thumbnail: None,
+                })
+                .unwrap();
+
+            wait_not_running(&manager, task.id).await;
+            let failed = manager.get(task.id).unwrap();
+            assert_eq!(failed.state, State::Failed(DownloadError::StorageFull));
+            assert!(TaskView::from(&failed).retryable, "StorageFull must expose Try again");
+            assert!(!downloader.is_online());
+
+            // Free up space and click Try again.
+            manager.set_torrent_free_bytes(None);
+            manager.retry(task.id);
+            wait_not_running(&manager, task.id).await;
+
+            let done = manager.get(task.id).unwrap();
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(done.kind, Kind::Audio);
+            assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+            assert!(!downloader.is_online());
+
+            seeder.stop().await;
+        }
+
+        #[tokio::test]
+        async fn torrent_cancel_while_finding_metadata_cleans_up_and_closes_session() {
+            let dir = tempfile::tempdir().unwrap();
+            let dl_dir = dir.path().join("downloads");
+            let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let silent_addr = silent.local_addr().unwrap();
+            let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                if let Ok((_stream, _)) = silent.accept().await {
+                    let _ = accepted_tx.send(());
+                    std::future::pending::<()>().await;
+                }
+            });
+
+            let downloader = Arc::new(RqbitDownloader::local_only());
+            let store = dir.path().join("downloads.json");
+            let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+            manager.set_torrent_downloader(downloader.clone());
+
+            let magnet =
+                format!("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Pending&x.pe={silent_addr}");
+            let (task, _) = manager
+                .add_torrent(NewTorrent {
+                    magnet,
+                    title: None,
+                    page_url: String::new(),
+                    folder: dl_dir,
+                    thumbnail: None,
+                })
+                .unwrap();
+            let work_folder = task.torrent_folder();
+
+            accepted_rx.await.unwrap();
+            assert!(downloader.is_online(), "session should be online while finding metadata");
+
+            manager.cancel(task.id);
+            wait_not_running(&manager, task.id).await;
+
+            assert!(manager.get(task.id).is_none());
+            assert!(!downloader.is_online(), "session must close immediately after cancel");
+            assert!(!work_folder.exists(), "torrent work folder must be deleted on cancel");
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn torrent_restored_after_restart_resumes_and_completes_from_local_peer() {
+            let dir = tempfile::tempdir().unwrap();
+            let seed_dir = dir.path().join("seed");
+            let dl_dir = dir.path().join("downloads");
+            std::fs::create_dir_all(&seed_dir).unwrap();
+            let payload = b"restored after restart! ".repeat(256);
+            let seed_file = seed_dir.join("restored.txt");
+            std::fs::write(&seed_file, &payload).unwrap();
+
+            let (seeder, _hash_hex, magnet) = start_local_seeder(&seed_dir, &seed_file).await;
+            let store = dir.path().join("downloads.json");
+
+            // First run: start against a silent downloader so we pause cleanly on app close.
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            struct WaitUntilStop(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+            impl TorrentDownloader for WaitUntilStop {
+                fn download<'a>(
+                    &'a self,
+                    _magnet: &'a str,
+                    _folder: &'a Path,
+                    mut stop: watch::Receiver<bool>,
+                    _callbacks: TorrentCallbacks,
+                ) -> Pin<Box<dyn Future<Output = Result<TorrentOutcome, DownloadError>> + Send + 'a>> {
+                    Box::pin(async move {
+                        if let Some(tx) = lock(&self.0).take() {
+                            let _ = tx.send(());
+                        }
+                        http::until_stopped(&mut stop).await;
+                        Ok(TorrentOutcome::Stopped)
+                    })
+                }
+            }
+
+            let manager = Manager::open(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}));
+            manager.set_torrent_downloader(Arc::new(WaitUntilStop(Mutex::new(Some(entered_tx)))));
+            let (task, _) = manager
+                .add_torrent(NewTorrent {
+                    magnet,
+                    title: None,
+                    page_url: String::new(),
+                    folder: dl_dir,
+                    thumbnail: None,
+                })
+                .unwrap();
+            entered_rx.await.unwrap();
+            let close_manager = manager.clone();
+            assert!(tokio::task::spawn_blocking(move || close_manager.pause_all_and_wait(Duration::from_secs(5)))
+                .await
+                .unwrap());
+
+            // Reopen from downloads.json and complete from the real local peer.
+            let reopened = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+            let downloader = Arc::new(RqbitDownloader::local_only());
+            reopened.set_torrent_downloader(downloader.clone());
+
+            let restored = reopened.get(task.id).unwrap();
+            assert_eq!(restored.state, State::Paused);
+            assert!(restored.is_torrent());
+
+            reopened.resume(task.id);
+            wait_not_running(&reopened, task.id).await;
+
+            let done = reopened.get(task.id).unwrap();
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+            assert!(!downloader.is_online());
+
+            seeder.stop().await;
+        }
+
+        #[tokio::test]
+        async fn torrent_multi_file_album_mixed_and_zip_completion_from_local_peer() {
+            let dir = tempfile::tempdir().unwrap();
+            let dl_dir = dir.path().join("downloads");
+            let store = dir.path().join("downloads.json");
+            let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+            let downloader = Arc::new(RqbitDownloader::local_only());
+            manager.set_torrent_downloader(downloader.clone());
+
+            // 1. All-picture torrent -> grouped album.
+            let pics_seed = dir.path().join("seed_pics");
+            let pics_folder = pics_seed.join("Holiday");
+            std::fs::create_dir_all(&pics_folder).unwrap();
+            std::fs::write(pics_folder.join("01.jpg"), b"jpg-one").unwrap();
+            std::fs::write(pics_folder.join("02.jpg"), b"jpg-two").unwrap();
+            let (seeder_pics, _, magnet_pics) = start_local_seeder(&pics_seed, &pics_folder).await;
+            let (pics_task, _) = manager
+                .add_torrent(NewTorrent {
+                    magnet: magnet_pics,
+                    title: Some("Holiday".into()),
+                    page_url: String::new(),
+                    folder: dl_dir.clone(),
+                    thumbnail: None,
+                })
+                .unwrap();
+            wait_not_running(&manager, pics_task.id).await;
+            let pic_entries: Vec<Task> = manager
+                .list()
+                .into_iter()
+                .filter(|t| t.group.as_deref() == Some(&format!("{}\n{}", pics_task.source.url, pics_task.id)))
+                .collect();
+            assert_eq!(pic_entries.len(), 2);
+            assert!(pic_entries.iter().all(|t| t.state == State::Completed && t.kind == Kind::Picture));
+            seeder_pics.stop().await;
+
+            // 2. Mixed torrent -> individual entries, largest file becomes primary task.
+            let mixed_seed = dir.path().join("seed_mixed");
+            let mixed_folder = mixed_seed.join("Release");
+            std::fs::create_dir_all(&mixed_folder).unwrap();
+            std::fs::write(mixed_folder.join("notes.txt"), b"hi").unwrap();
+            std::fs::write(mixed_folder.join("feature.mp4"), b"0123456789abcdef".repeat(32)).unwrap();
+            let (seeder_mixed, _, magnet_mixed) = start_local_seeder(&mixed_seed, &mixed_folder).await;
+            let (mixed_task, _) = manager
+                .add_torrent(NewTorrent {
+                    magnet: magnet_mixed,
+                    title: Some("Release".into()),
+                    page_url: String::new(),
+                    folder: dl_dir.clone(),
+                    thumbnail: None,
+                })
+                .unwrap();
+            wait_not_running(&manager, mixed_task.id).await;
+            let primary = manager.get(mixed_task.id).unwrap();
+            assert_eq!(primary.state, State::Completed);
+            assert_eq!(primary.kind, Kind::Video);
+            assert_eq!(primary.group, None);
+            assert_eq!(primary.path.file_name().unwrap(), "feature.mp4");
+            seeder_mixed.stop().await;
+
+            // 3. >100 non-picture files -> single ZIP archive.
+            let many_seed = dir.path().join("seed_many");
+            let many_folder = many_seed.join("ManyFiles");
+            std::fs::create_dir_all(&many_folder).unwrap();
+            for i in 0..101 {
+                std::fs::write(many_folder.join(format!("file_{i:03}.txt")), format!("content-{i}")).unwrap();
+            }
+            let (seeder_many, _, magnet_many) = start_local_seeder(&many_seed, &many_folder).await;
+            let (many_task, _) = manager
+                .add_torrent(NewTorrent {
+                    magnet: magnet_many,
+                    title: Some("ManyFiles".into()),
+                    page_url: String::new(),
+                    folder: dl_dir,
+                    thumbnail: None,
+                })
+                .unwrap();
+            wait_not_running(&manager, many_task.id).await;
+            let archived = manager.get(many_task.id).unwrap();
+            assert_eq!(archived.state, State::Completed);
+            assert_eq!(archived.kind, Kind::Archive);
+            assert_eq!(archived.path.extension().and_then(|e| e.to_str()), Some("zip"));
+            let zip_file = std::fs::File::open(&archived.path).unwrap();
+            let archive = zip::ZipArchive::new(zip_file).unwrap();
+            assert_eq!(archive.len(), 101);
+            assert!(!many_task.torrent_folder().exists(), "source folder should be removed after packing ZIP");
+            seeder_many.stop().await;
+
+            assert!(!downloader.is_online());
+        }
+
+        #[test]
+        fn older_downloads_json_still_loads_cleanly() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("downloads.json");
+            let legacy_json = serde_json::json!([{
+                "id": 42,
+                "title": "Old Video",
+                "page_url": "https://example.com/watch",
+                "choice": "720p",
+                "kind": "video",
+                "path": dir.path().join("Old Video.mp4"),
+                "source": { "url": "https://example.com/v.mp4" },
+                "thumbnail": null,
+                "group": null,
+                "state": "completed",
+                "done": 100,
+                "total": 100,
+                "added": 1700000000
+            }]);
+            std::fs::write(&store, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let manager = Manager::open(store, Client::new(), rt.handle().clone(), Box::new(|_| {}));
+            let loaded = manager.get(42).expect("legacy task must still load");
+            assert_eq!(loaded.title, "Old Video");
+            assert_eq!(loaded.state, State::Completed);
+            assert!(!loaded.is_torrent());
+        }
     }
 }
