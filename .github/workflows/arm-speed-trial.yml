@@ -16,24 +16,24 @@ jobs:
           lscpu | head -20; sudo apt-get update -q >/dev/null; sudo apt-get install -y -q ninja-build clang ffmpeg >/dev/null
           git clone -q https://github.com/handy-computer/transcribe.cpp tc
           cd tc; git checkout -q fcdf11ce393741db1bf7a84c9d3b6d74c6684866; git apply ../app/src/main/cpp/patches/transcribe-fast-weights.patch
-          for v in base:armv8-a fp16:armv8.2-a+dotprod+fp16 i8mm:armv8.2-a+dotprod+fp16+i8mm; do
+          for v in fp16:armv8.2-a+dotprod+fp16; do
             n=${v%%:*}
-            cmake -S . -B b-$n -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=${v#*:} >/dev/null
+            cmake -S . -B b-$n -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-g -DCMAKE_CXX_FLAGS=-g -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=${v#*:} >/dev/null
             ninja -C b-$n transcribe-cli | tail -1
           done
       - name: Models
         run: |
           h=https://huggingface.co/handy-computer
           curl -sSfL -o nano.gguf $h/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q4_K_M.gguf &
-          curl -sSfL -o nanoq8.gguf $h/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf &
           curl -sSfL -o ultra.gguf $h/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q4_K_M.gguf &
           wait; ls -l *.gguf
           ffmpeg -v error -stream_loop 2 -i desktop/core/tests/fixtures/jfk.m4a -t 28 -ar 16000 -ac 1 -c:a pcm_s16le s.wav
-      - name: Time
+      - name: Profile
         run: |
-          cat *.gguf > /dev/null
-          for m in nano nanoq8 ultra; do for b in base fp16 i8mm; do for r in 1 0; do for t in 4 2; do
-            for i in 1 2; do TRANSCRIBE_NO_REPACK=$r /usr/bin/time -f '%M KB' tc/b-$b/bin/transcribe-cli -m $m.gguf --threads $t --timestamps word s.wav > o.txt 2> e.txt || true; done
-            echo "RESULT $m $b fast=$((1-r)) t=$t | $(grep -o 'load=.*' e.txt) | $(tail -1 e.txt) | $(grep '^text' o.txt | md5sum | cut -c1-6)"
-          done; done; done; done
-          TRANSCRIBE_NO_REPACK=0 tc/b-fp16/bin/transcribe-cli -m nano.gguf --threads 4 s.wav | grep ^text
+          sudo apt-get install -y -q linux-tools-common linux-tools-$(uname -r) >/dev/null || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for m in nano ultra; do for t in 1 4; do
+            perf record -q -e cpu-clock -F 999 -o p.data tc/b-fp16/bin/transcribe-cli -m $m.gguf -r 3 --threads $t --timestamps word s.wav > /dev/null 2> e.txt || true
+            echo "RESULT $m t=$t $(grep -o 'load=.*' e.txt | tail -1)"
+            perf report -i p.data --no-children --stdio -g none --percent-limit 0.7 --sort symbol 2>/dev/null | grep -v '^#' | grep . | sed "s/^/PROF $m $t /"
+          done; done
