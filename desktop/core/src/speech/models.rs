@@ -271,6 +271,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_retired_models_file_does_not_count_for_any_offered_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::in_folder(dir.path().to_path_buf());
+        let retired_whole = find("small").expect("small is a retired model");
+        let retired_part = find("medium").expect("medium is a retired model");
+
+        // Place a full-size retired model file and a partial retired model file in the folder.
+        let whole_file = std::fs::File::create(models.path(retired_whole)).unwrap();
+        whole_file.set_len(retired_whole.size).unwrap();
+        std::fs::write(models.part(retired_part), vec![1u8; 4096]).unwrap();
+
+        for model in offered() {
+            assert!(!models.is_fetched(model), "{} must not appear fetched when only retired files exist", model.id);
+            assert_eq!(
+                models.arrived(model),
+                0,
+                "{} must have 0 arrived bytes when only retired files exist",
+                model.id
+            );
+        }
+
+        // Retired models with files on disk are still detected and kept in the list so the user can delete them.
+        assert!(models.is_fetched(retired_whole));
+        assert_eq!(models.arrived(retired_whole), 0);
+        assert!(!models.is_fetched(retired_part));
+        assert_eq!(models.arrived(retired_part), 4096);
+
+        let listed: Vec<&str> = pinned()
+            .iter()
+            .filter(|m| !m.retired || models.is_fetched(m) || models.arrived(m) > 0)
+            .map(|m| m.id.as_str())
+            .collect();
+        for model in offered() {
+            assert!(listed.contains(&model.id.as_str()), "offered model {} stays listed", model.id);
+        }
+        assert!(listed.contains(&retired_whole.id.as_str()), "fetched retired model stays listed to be deleted");
+        assert!(listed.contains(&retired_part.id.as_str()), "partial retired model stays listed to be deleted");
+        assert!(!listed.contains(&"tiny"), "absent retired model is not listed");
+        assert!(!listed.contains(&"large-v3"), "absent retired model is not listed");
+    }
+
     /// The tests' stand-in model: a few hundred kilobytes, with its own sum.
     fn stand_in(body: &[u8]) -> Model {
         let mut hasher = Sha256::new();

@@ -409,6 +409,9 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   font: 500 var(--text-sm) / 1.2 var(--font-ui);
 }
 .model__tag--use { border-color: var(--accent-edge); background: none; color: var(--text); }
+.model__tag--ready { color: var(--text); }
+.model__tag--part { border-color: var(--scroll-thumb); background: var(--wash); color: var(--text); }
+.model__tag--absent { border: 1px dashed var(--scroll-thumb); background: none; color: var(--muted); font-weight: 400; }
 .model__delete { height: auto; margin-right: var(--space-1); padding: var(--space-half) var(--space-1); font-size: var(--text-sm); }
 .model__meta { color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
 .select {

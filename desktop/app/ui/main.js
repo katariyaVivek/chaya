@@ -3295,15 +3295,27 @@ function showMaking() {
   const model = speech.models.find((m) => m.id === speech.settings?.model);
   const offered = speech.available && !active;
   const empty = playing.tracks.length === 0;
+  const pending = !serviceInUse() && model && !model.fetched;
+  const pendingSize = pending
+    ? (model.arrived ? `${fileSize(model.arrived)} of ${fileSize(model.size)}` : fileSize(model.size))
+    : '';
+  const pendingNote = pending
+    ? (model.arrived ? 'the rest downloads when you next use it' : 'downloads when you first use it')
+    : '';
   playerNone.hidden = !empty;
   document.getElementById('player-make-first').hidden = !offered;
   document.getElementById('player-none-note').textContent = speech.available
-    ? 'Chaya can listen to this video on this PC and write them. Nothing is uploaded.'
+    ? pending
+      ? `Chaya can listen to this video on this PC and write them. Nothing is uploaded. ${model.name} (${pendingSize})${model.arrived ? ': ' : ' '}${pendingNote}.`
+      : 'Chaya can listen to this video on this PC and write them. Nothing is uploaded.'
     : 'This video came without subtitles.';
   playerMakeBox.hidden = !speech.available || empty;
   document.getElementById('player-make').hidden = !offered;
+  const modelLabel = model
+    ? (pending ? `${model.name} (${pendingSize}, ${pendingNote})` : model.name)
+    : 'the model picked in the settings';
   document.getElementById('player-make-note').textContent =
-    `Listens with ${model?.name ?? 'the model picked in the settings'}, in the language it hears, and replaces that language's file.`;
+    `Listens with ${modelLabel}, in the language it hears, and replaces that language's file.`;
   clearTimeout(showMaking.timer);
   playerMaking.hidden = !job;
   if (!job) return;
@@ -3567,12 +3579,19 @@ function showSpeechSettings() {
       if (!model.retired) pick.setAttribute('aria-pressed', String(inUse));
       const name = span('model__name', '');
       name.append(span('', model.name));
-      if (inUse) name.append(span('model__tag model__tag--use', 'In use'));
-      if (model.fetched) name.append(span('model__tag', 'Downloaded'));
-      else if (model.arrived) name.append(span('model__tag', 'Partly downloaded'));
+      if (inUse) name.append(span('model__tag model__tag--use', model.fetched ? 'In use' : 'Chosen'));
+      if (model.fetched) name.append(span('model__tag model__tag--ready', 'Downloaded'));
+      else if (model.arrived) name.append(span('model__tag model__tag--part', 'Partly downloaded'));
+      else if (!model.retired) name.append(span('model__tag model__tag--absent', 'Not downloaded'));
       const meta = span('model__meta', '');
       const size = model.fetched || !model.arrived ? fileSize(model.size) : `${fileSize(model.arrived)} of ${fileSize(model.size)}`;
-      const where = model.retired ? 'no longer used' : model.fetched ? '' : model.arrived ? 'the rest when next used' : 'downloaded when first used';
+      const where = model.retired
+        ? 'no longer used'
+        : model.fetched
+          ? ''
+          : model.arrived
+            ? 'the rest downloads when you next use it'
+            : 'downloads when you first use it';
       meta.append(span('num', size), ...[where, model.note].filter(Boolean).map((part) => ` · ${part}`));
       pick.append(name, meta);
       if (!model.retired) pick.addEventListener('click', () => saveSpeech({ model: model.id, service: null }));
@@ -3587,7 +3606,7 @@ function showSpeechSettings() {
         remove.classList.add('model__delete');
         remove.dataset.speechDelete = model.id;
         remove.setAttribute('aria-label', `Delete ${model.name} from this PC, freeing ${room}`);
-        remove.title = model.retired ? `Free ${room}` : `Free ${room}; it is downloaded again when next used`;
+        remove.title = model.retired ? `Free ${room}` : `Free ${room}; downloads again when you next use it`;
         li.append(remove);
       }
       return li;
@@ -3672,6 +3691,7 @@ function languageNote() {
 function saveSpeech(change) {
   speech.settings = { ...speech.settings, ...change };
   showSpeechSettings();
+  showMaking();
   return tauri.core.invoke('set_speech', { settings: speech.settings }).catch(() => loadSpeech());
 }
 
