@@ -113,6 +113,11 @@ These are deliberate scope decisions, not open bugs.
   window or a navigation that follows any click goes through, since Chaya cannot see what was clicked, while one
   with no click is still stopped. A frame's own navigations are not judged on Windows, only the page's and the new
   windows any frame opens; what a frame loads is still blocked by the lists.
+- **Asking questions across your saved videos** (the phone's Library search box): only what ends in a question mark or
+  starts with a question word in English (who, what, where, when, why, how, which) is taken for a question; anything else
+  is an ordinary search. It needs subtitles, and finds up to five moments on the phone, by their words and not their
+  meaning. *Answer with AI* needs your own AI model; sentences that point to no moment are left out of its answer, and
+  it says so when nothing is left.
 
 - **Play all supercut reel from Library subtitle search** (the phone): tapping *Play all N* in the *Said in videos*
   sheet plays every kept match back to back in one full-screen Media3 `ExoPlayer` clipped playlist, interleaved across

@@ -131,6 +131,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 
 ## Merged since 0.6.0
 
+- **Ask the Library a question, on the phone.** Done: a question typed in the Library's search box finds up to five
+  moments in the saved videos' subtitles, on the phone and with no key, each playing from just before the line that
+  answers it. *Answer with AI* under them asks the person's own AI model for a short answer, every sentence pointing to a
+  moment; it says what it sends, and nothing else sends anything.
 - **Saying when a newer Chaya is out, on the phone.** Done: once a day after opening, Chaya asks GitHub Releases
   ([#500](https://github.com/katariyaVivek/chaya/pull/500)), shows a signal dot on Home's Settings button and a plain
   row in Settings that opens the release page in the phone's browser, and documents it in the privacy policy.

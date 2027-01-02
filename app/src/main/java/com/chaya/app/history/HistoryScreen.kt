@@ -22,6 +22,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -53,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chaya.app.ChayaApplication
@@ -340,14 +343,28 @@ internal fun ClearDialog(onClear: (ClearRange) -> Unit, onDismiss: () -> Unit) {
     )
 }
 
-/** A search pill above a list. */
+/**
+ * A search pill above a list. With [onSearch] the keyboard's key is *Search* and runs it; with [onClear] a cross
+ * empties the field.
+ */
 @Composable
-internal fun SearchField(query: String, onChange: (String) -> Unit, placeholder: String) {
+internal fun SearchField(
+    query: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    onSearch: (() -> Unit)? = null,
+    onClear: (() -> Unit)? = null,
+) {
     TextField(
         value = query,
         onValueChange = onChange,
         placeholder = { Text(placeholder) },
         leadingIcon = { Icon(ChayaIcons.Search, contentDescription = null) },
+        trailingIcon = onClear?.takeIf { query.isNotEmpty() }?.let { clear ->
+            { IconButton(onClick = clear) { Icon(ChayaIcons.Close, contentDescription = "Clear search") } }
+        },
+        keyboardOptions = if (onSearch != null) KeyboardOptions(imeAction = ImeAction.Search) else KeyboardOptions.Default,
+        keyboardActions = if (onSearch != null) KeyboardActions(onSearch = { onSearch() }) else KeyboardActions.Default,
         singleLine = true,
         shape = RoundedCornerShape(24.dp),
         colors = TextFieldDefaults.colors(
