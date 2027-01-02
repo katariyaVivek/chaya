@@ -34,7 +34,7 @@ object Transcriber {
 
     /**
      * What was said in [samples] (16 kHz mono), heard with the model in [file] on [threads] threads, in [language], or
-     * the one it detects when null; [heard] hears how far, in percent; [stopped] is asked between windows, and ends it
+     * the one it detects when null; [heard] hears how far after every window; [stopped] is asked between windows, and ends it
      * with null, as [stop] does within one. Null too when the model would not load, or listening failed.
      */
     @Synchronized
@@ -43,7 +43,7 @@ object Transcriber {
         samples: FloatArray,
         threads: Int,
         language: String?,
-        heard: (Int) -> Unit,
+        heard: (Far) -> Unit,
         stopped: () -> Boolean = { false },
     ): Transcript? {
         if (!available) return null
@@ -63,7 +63,7 @@ object Transcriber {
     internal fun listen(
         samples: FloatArray,
         language: String?,
-        heard: (Int) -> Unit,
+        heard: (Far) -> Unit,
         stopped: () -> Boolean,
         hear: (IntRange) -> Heard?,
     ): Transcript? {
@@ -95,7 +95,7 @@ object Transcriber {
         val windows = windows(samples)
         windows.forEachIndexed { i, range ->
             if (!take(range)) return null
-            heard((i + 1) * 100 / windows.size)
+            heard(Far((i + 1) * 100 / windows.size, range.last + 1, Transcript.dropRepeats(segments)))
         }
         return Transcript(language ?: LanguageGuess.of(segments.joinToString(" ") { it.text }), Transcript.dropRepeats(segments))
     }

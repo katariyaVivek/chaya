@@ -1,0 +1,204 @@
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+index 36b8005..96f64c9 100644
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -54,6 +54,7 @@
+ #include "ggml-quants.h"
+ #include "simd-mappings.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <type_traits>
+ 
+@@ -572,9 +573,24 @@ class tinyBLAS {
+     }
+ 
+     bool matmul(int64_t m, int64_t n) {
+-#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__)
++#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__) && !defined(__ARM_NEON)
+         if (k % KN != 0)
+             return false;
++#endif
++#if defined(__ARM_NEON)
++        // Chaya: rows over a multiple of four (attention over 351 steps has three), which would leave the whole product to one
++        // dot product at a time. They are taken here, a thread to each column, and the rest below.
++        if (m > 4 && m % 4 != 0) {
++            const int64_t whole = m - m % 4;
++            for (int64_t j = params->ith; j < n; j += params->nth) {
++                switch (m - whole) {
++                    case 3: gemm_bloc<3, 1>(whole, j); break;
++                    case 2: gemm_bloc<2, 1>(whole, j); break;
++                    default: gemm_bloc<1, 1>(whole, j); break;
++                }
++            }
++            m = whole;
++        }
+ #endif
+         // compute RM for only need tile with size RM&RM-1
+ #if VECTOR_REGISTERS == 32
+@@ -670,6 +686,26 @@ class tinyBLAS {
+                 }
+             }
+         }
++#elif defined(__ARM_NEON)
++        // Chaya: what is left of a length that isn't a multiple of KN, as attention over any stretch of sound has, filled up
++        // with zeros. Without it the whole product is left to one dot product at a time.
++        const int64_t rem = k % KN;
++        if (rem != 0) {
++            TA a[KN] = {};
++            TB b[KN] = {};
++            V  Av[RM];
++            for (int64_t i = 0; i < RM; ++i) {
++                std::copy_n(A + lda * (ii + i) + k - rem, rem, a);
++                Av[i] = load<V>(a);
++            }
++            for (int64_t j = 0; j < RN; ++j) {
++                std::copy_n(B + ldb * (jj + j) + k - rem, rem, b);
++                V Bv = load<V>(b);
++                for (int64_t i = 0; i < RM; ++i) {
++                    Cv[j][i] = madd(Av[i], Bv, Cv[j][i]);
++                }
++            }
++        }
+ #endif
+         for (int64_t j = 0; j < RN; ++j)
+             for (int64_t i = 0; i < RM; ++i)
+diff --git a/src/transcribe-load-common.cpp b/src/transcribe-load-common.cpp
+index d6330d4..5c88612 100644
+--- a/src/transcribe-load-common.cpp
++++ b/src/transcribe-load-common.cpp
+@@ -496,6 +496,8 @@ void WeightStorage::reset() noexcept {
+     mapped_buffer_ = nullptr;
+     safe_buffer_free(copy_buffer_);
+     copy_buffer_ = nullptr;
++    safe_buffer_free(fast_buffer_);
++    fast_buffer_ = nullptr;
+     file_.reset();
+ }
+ 
+@@ -503,6 +505,10 @@ bool WeightStorage::is_mapped(const ggml_tensor * t) const noexcept {
+     return t != nullptr && mapped_buffer_ != nullptr && t->buffer == mapped_buffer_;
+ }
+ 
++bool WeightStorage::is_fast(const ggml_tensor * t) const noexcept {
++    return t != nullptr && fast_buffer_ != nullptr && t->buffer == fast_buffer_;
++}
++
+ bool mmap_allowed(const transcribe_model_load_params * params) {
+     if (params != nullptr && params->no_mmap) {
+         return false;
+@@ -644,6 +650,64 @@ transcribe_status map_weights(const std::string &     path,
+     return TRANSCRIBE_OK;
+ }
+ 
++// Chaya: on the CPU, the matrices ggml has faster code for when their rows are interleaved (its "extra" buffer types)
++// are given storage of that kind, which lays them out as the file is read. Without it a 4-bit matrix is multiplied one
++// row at a time on ARM. Only the encoder's and decoder blocks' matrices: an embedding is looked up by row, and
++// Parakeet's small decoder reads its weights itself.
++ggml_backend_buffer_t allocate_fast_weights(ggml_context * ctx_meta, ggml_backend_dev_t dev) {
++    auto * reg = ggml_backend_dev_backend_reg(dev);
++    auto   get = reinterpret_cast<ggml_backend_dev_get_extra_bufts_t>(
++        ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts"));
++    ggml_backend_buffer_type_t * types = get != nullptr ? get(dev) : nullptr;
++    for (; types != nullptr && *types != nullptr; ++types) {
++        ggml_backend_buffer_t probe = ggml_backend_buft_alloc_buffer(*types, 0);
++        if (probe == nullptr) {
++            continue;
++        }
++        std::vector<ggml_tensor *> chosen;
++        size_t                     size  = 0;
++        const size_t               align = ggml_backend_buft_get_alignment(*types);
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
++            if (t->data != nullptr || t->buffer != nullptr || t->view_src != nullptr || !ggml_is_quantized(t->type) ||
++                ggml_n_dims(t) != 2 ||
++                (std::strncmp(t->name, "enc.", 4) != 0 && std::strncmp(t->name, "dec.blocks.", 11) != 0)) {
++                continue;
++            }
++            ggml_init_params ip{ 2 * ggml_tensor_overhead(), nullptr, true };
++            ggml_context *   ctx = ggml_init(ip);
++            if (ctx == nullptr) {
++                continue;
++            }
++            ggml_tensor * sound = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, t->ne[0], 512);
++            ggml_tensor * op    = ggml_mul_mat(ctx, t, sound);
++            t->buffer           = probe;
++            const bool fast     = ggml_backend_dev_supports_op(dev, op);
++            t->buffer           = nullptr;
++            ggml_free(ctx);
++            if (fast) {
++                chosen.push_back(t);
++                size += GGML_PAD(ggml_backend_buft_get_alloc_size(*types, t), align);
++            }
++        }
++        ggml_backend_buffer_free(probe);
++        if (chosen.empty()) {
++            continue;
++        }
++        ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(*types, size);
++        if (buffer == nullptr) {
++            return nullptr;  // short of memory: the file's own layout still works
++        }
++        ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        char * at = static_cast<char *>(ggml_backend_buffer_get_base(buffer));
++        for (ggml_tensor * t : chosen) {
++            ggml_backend_tensor_alloc(buffer, t, at);
++            at += GGML_PAD(ggml_backend_buft_get_alloc_size(*types, t), align);
++        }
++        return buffer;
++    }
++    return nullptr;
++}
++
+ }  // namespace
+ 
+ transcribe_status allocate_copied_weights(ggml_context *      ctx_meta,
+@@ -688,6 +752,10 @@ transcribe_status allocate_weights(const std::string &                  path,
+     }
+     ggml_backend_dev_t dev = ggml_backend_get_device(plan.primary);
+ 
++    if (plan.primary_kind == BackendKind::Cpu && !env::flag("TRANSCRIBE_NO_REPACK")) {
++        out.fast_buffer_ = allocate_fast_weights(ctx_meta, dev);
++    }
++
+     std::string why;
+     MapCounts   counts;
+     if (!mmap_allowed(params)) {
+@@ -811,12 +879,14 @@ transcribe_status stream_tensor_data(const std::string &   path,
+             continue;
+         }
+ 
+-        const size_t chunk = std::min(nbytes, k_stage_chunk);
++        // Chaya: a matrix laid out for the CPU's matrix code is written whole
++        const bool   whole = skip != nullptr && skip->is_fast(t);
++        const size_t chunk = whole ? nbytes : std::min(nbytes, k_stage_chunk);
+         if (staging.size() < chunk) {
+             staging.resize(chunk);
+         }
+         for (size_t done = 0; done < nbytes;) {
+-            const size_t n = std::min(nbytes - done, staging.size());
++            const size_t n = std::min(nbytes - done, chunk);
+             fin.read(reinterpret_cast<char *>(staging.data()), static_cast<std::streamsize>(n));
+             if (!fin) {
+                 log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
+diff --git a/src/transcribe-load-common.h b/src/transcribe-load-common.h
+index 8600250..c4a4b8d 100644
+--- a/src/transcribe-load-common.h
++++ b/src/transcribe-load-common.h
+@@ -115,6 +115,9 @@ class WeightStorage {
+     // True when `t`'s data lives in the file mapping.
+     bool is_mapped(const ggml_tensor * t) const noexcept;
+ 
++    // Chaya: true when `t` is laid out for the CPU's matrix code.
++    bool is_fast(const ggml_tensor * t) const noexcept;
++
+   private:
+     friend transcribe_status allocate_weights(const std::string &                  path,
+                                               const gguf_context *                 gguf_data,
+@@ -131,6 +134,7 @@ class WeightStorage {
+     MappedFile            file_;
+     ggml_backend_buffer_t mapped_buffer_ = nullptr;
+     ggml_backend_buffer_t copy_buffer_   = nullptr;
++    ggml_backend_buffer_t fast_buffer_   = nullptr;  // Chaya: weights laid out for the CPU's matrix code
+ };
+ 
+ // Whether a load may memory-map weights: false when params->no_mmap is set

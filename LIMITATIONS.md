@@ -197,10 +197,13 @@ These are deliberate scope decisions, not open bugs.
   what is sent to Gemini Transcribe and read back answers in the form Google documents, against a local server; no
   test reaches Google. Your own service must answer OpenAI's `/audio/transcriptions` with `verbose_json`; one that gives only text,
   with no times to place the lines by, is said to have answered in the wrong form. Who is speaking is not asked for.
-- **Carrying on mid-piece, and more than one video per lane.** Making subtitles carries on from the last whole
-  five-minute piece heard, so a stop loses up to five minutes of listening. The phone listens to one video at a time
+- **Carrying on from the very second, and more than one video per lane.** Making subtitles on the phone with Cohere Nano
+  or Parakeet carries on from the last 20 to 30 seconds heard; with TinyASR, a service, or on Windows, from the last whole
+  five-minute piece. If Android closes Chaya while it listens, it carries on when Android lets it start again or when
+  Chaya is next opened; some phones close apps in the background whatever they are doing, unless their battery setting
+  for Chaya allows it. The phone listens to one video at a time
   and the services to one between them; others wait their turn. Android 15 stops background work of this kind after
-  six hours a day; what was heard is kept, and *Resume* picks it up.
+  six hours a day; what was heard is kept, and it carries on when Chaya is next opened.
 - **Subtitles as good as Windows' (the phone).** A video saved from a link keeps the site's own subtitles in the
   language spoken, when the site has them. One without can have them made on the phone with Cohere
   Transcribe's Nano model (Windows also has the full one, which mishears less), with Parakeet Ultra, with TinyASR in a language you choose, or through a configured cloud speech service (Groq,

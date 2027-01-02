@@ -7,9 +7,10 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * How far making a video's subtitles got: the engine, the five-minute pieces heard of all, the language heard first and
- * what was said so far. Kept after every piece, so making that was stopped, or ended with the app (the phone closing it,
- * or a crash), carries on from there instead of starting again.
+ * How far making a video's subtitles got: the engine, the five-minute pieces heard of all, how much of the next one
+ * ([into], in samples, [intoPercent] of it), the language heard first and what was said so far. Kept after every piece,
+ * and within one after every window of Cohere Transcribe's or Parakeet's, so making that was stopped, or ended with the
+ * app (the phone closing it, or a crash), carries on from there instead of starting again.
  */
 data class Partial(
     val engine: Engine,
@@ -17,9 +18,11 @@ data class Partial(
     val pieces: Int,
     val language: String?,
     val segments: List<Segment>,
+    val into: Int = 0,
+    val intoPercent: Int = 0,
 ) {
     /** How much of the video was heard, in percent. */
-    val percent: Int get() = if (pieces <= 0) 0 else (piecesDone * 100 / pieces).coerceIn(0, 99)
+    val percent: Int get() = if (pieces <= 0) 0 else ((piecesDone * 100 + intoPercent) / pieces).coerceIn(0, 99)
 }
 
 /** [Partial]s, one file per video (`<id>.partial.json`) beside its subtitles, so deleting the video deletes it too. */
@@ -45,6 +48,8 @@ class SpeechProgress(private val dir: File) {
             .put("engine", p.engine.key)
             .put("done", p.piecesDone)
             .put("pieces", p.pieces)
+            .put("into", p.into)
+            .put("intoPercent", p.intoPercent)
             .put("language", p.language ?: "")
             .put(
                 "segments",
@@ -75,7 +80,10 @@ class SpeechProgress(private val dir: File) {
                     },
                 )
             }
-            Partial(engine, o.getInt("done"), o.getInt("pieces"), o.optString("language").takeIf { it.isNotEmpty() }, segments)
+            Partial(
+                engine, o.getInt("done"), o.getInt("pieces"), o.optString("language").takeIf { it.isNotEmpty() }, segments,
+                into = o.optInt("into"), intoPercent = o.optInt("intoPercent"),
+            )
         } catch (_: JSONException) {
             null
         }

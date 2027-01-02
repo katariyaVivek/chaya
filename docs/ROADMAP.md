@@ -160,6 +160,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live
   clip* side sheet for *Last 30 seconds*, *Last 2 minutes*, and *All available*. Segments are fetched oldest-first
   so fast-moving sliding windows drop as little as possible, and any already-evicted segments are skipped honestly.
+- **Faster subtitles on the phone, that carry on.** Done: Cohere Nano and Parakeet Ultra use ggml's ARM matrix code,
+  nearly twice as fast on an ARM server's cores (not yet timed on a phone). Making keeps what it heard every 20 to 30
+  seconds, and when Android closes Chaya it starts again by itself, or when Chaya is next opened; Diagnostics says why it
+  was closed.
 
 ## Next
 

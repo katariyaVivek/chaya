@@ -68,6 +68,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as ChayaApplication).resumeSpeech()
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         pipHost.onUserLeaveHint()
