@@ -134,14 +134,14 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 - **Saying when a newer Chaya is out, on the phone.** Done: once a day after opening, Chaya asks GitHub Releases
   ([#500](https://github.com/katariyaVivek/chaya/pull/500)), shows a signal dot on Home's Settings button and a plain
   row in Settings that opens the release page in the phone's browser, and documents it in the privacy policy.
-- **TinyASR for subtitles, on the phone** ([#512](https://github.com/katariyaVivek/chaya/pull/512)). Done: *Make
-  subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
-  English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
-  (speed, battery), and on Windows.
 - **Play all supercut reel from Library subtitle search, on the phone.** Done: tapping *Play all N* in the Library's
   *Said in videos* sheet opens a full-screen Stage Night clipped playlist reel in one Media3 `ExoPlayer`, interleaved
   across videos, trimmed to per-word timestamps (with 200 ms padding) when saved or subtitle line bounds otherwise,
   with swipe navigation and tap-to-open-full-video. Exporting the reel as an MP4 supercut is not yet supported.
+- **TinyASR for subtitles, on the phone** ([#512](https://github.com/katariyaVivek/chaya/pull/512)). Done: *Make
+  subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
+  English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
+  (speed, battery), and on Windows.
 
 ## Next
 

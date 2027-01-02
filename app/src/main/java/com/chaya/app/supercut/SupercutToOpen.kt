@@ -14,6 +14,7 @@ const val SUPERCUT_ROUTE = "supercut"
  *
  * [pending] triggers navigation once inside `PendingIntentEffects` and is consumed immediately; [active] stays
  * populated while the reel is on the back stack (including when returning from the full player) until cleared.
+ * [place] is the moment it was at, so coming back from a full video carries on there and not from the first.
  */
 object SupercutToOpen {
     private val _pending = MutableStateFlow<LineSearch.Results?>(null)
@@ -22,9 +23,13 @@ object SupercutToOpen {
     private val _active = MutableStateFlow<LineSearch.Results?>(null)
     val active: StateFlow<LineSearch.Results?> = _active.asStateFlow()
 
+    /** The index of the moment the reel is at. Kept here because its player and screen end while a full video shows. */
+    var place: Int = 0
+
     /** Queues [results] to open in the supercut reel if it contains at least one hit. */
     fun open(results: LineSearch.Results) {
         if (results.hits.isEmpty()) return
+        place = 0
         _active.value = results
         _pending.value = results
     }
@@ -38,5 +43,6 @@ object SupercutToOpen {
     fun clear() {
         _pending.value = null
         _active.value = null
+        place = 0
     }
 }

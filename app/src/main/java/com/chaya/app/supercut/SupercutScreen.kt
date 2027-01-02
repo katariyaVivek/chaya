@@ -102,6 +102,7 @@ private val SWIPE_THRESHOLD = 48.dp
 fun SupercutScreen(
     onClose: () -> Unit,
     onOpenVideo: (taskId: Long, atMs: Long) -> Unit,
+    playerFor: (Context) -> ExoPlayer = SupercutPlaylist::buildExoPlayer,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -146,13 +147,12 @@ fun SupercutScreen(
         loading = false
     }
 
-    val player = remember(context) { SupercutPlaylist.buildExoPlayer(context) }
-    var currentIndex by remember { mutableIntStateOf(0) }
+    val player = remember(context) { playerFor(context) }
+    var currentIndex by remember { mutableIntStateOf(SupercutToOpen.place) }
     var isPlaying by remember { mutableStateOf(true) }
     var finished by remember { mutableStateOf(false) }
 
     LaunchedEffect(moments) {
-        currentIndex = 0
         finished = false
         if (moments.isEmpty()) {
             player.stop()
@@ -160,7 +160,9 @@ fun SupercutScreen(
             isPlaying = false
         } else {
             val sources = SupercutPlaylist.buildClippedMediaSources(context, moments)
-            player.setMediaSources(sources, /* resetPosition = */ true)
+            // Where it was before a full video was opened from it, when that moment is still there
+            currentIndex = SupercutToOpen.place.coerceIn(moments.indices)
+            player.setMediaSources(sources, currentIndex, 0L)
             player.prepare()
             player.playWhenReady = true
             isPlaying = true
@@ -171,7 +173,10 @@ fun SupercutScreen(
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val idx = player.currentMediaItemIndex
-                if (idx >= 0) currentIndex = idx
+                if (idx >= 0 && player.mediaItemCount > 0) {
+                    currentIndex = idx
+                    SupercutToOpen.place = idx
+                }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
