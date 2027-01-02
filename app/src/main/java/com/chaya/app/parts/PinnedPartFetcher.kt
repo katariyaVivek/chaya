@@ -2,11 +2,17 @@ package com.chaya.app.parts
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -17,6 +23,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
@@ -99,6 +106,9 @@ class PinnedPartFetcher(
     private val flightLock = Any()
     private val flights = HashMap<String, Flight>()
 
+    /** One for each part: a stopped transfer lets go of the partial file before the next one writes to it. */
+    private val turns = ConcurrentHashMap<String, Mutex>()
+
     private class Flight(
         val job: Deferred<File>,
         val listeners: CopyOnWriteArrayList<(Long, Long) -> Unit>,
@@ -149,10 +159,12 @@ class PinnedPartFetcher(
                 lateinit var created: Flight
                 val job = flightScope.async {
                     try {
-                        fetchAndVerify(part) { done, total ->
-                            created.lastProgress = done to total
-                            for (listener in listeners) {
-                                listener(done, total)
+                        turns.getOrPut(part.id, ::Mutex).withLock {
+                            fetchAndVerify(part) { done, total ->
+                                created.lastProgress = done to total
+                                for (listener in listeners) {
+                                    listener(done, total)
+                                }
                             }
                         }
                     } finally {
@@ -234,9 +246,30 @@ class PinnedPartFetcher(
             .apply { if (from > 0L) header("Range", "bytes=$from-") }
             .build()
         val call: Call = httpClient.newCall(request)
-        val completion = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion {
-            if (it is CancellationException) call.cancel()
+        // The read below blocks its thread, so only closing the call ends it when nobody waits any more
+        coroutineScope {
+            val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    call.cancel()
+                }
+            }
+            try {
+                receive(call, part, jarPart, from, onProgress)
+            } finally {
+                closer.cancel()
+            }
         }
+    }
+
+    private suspend fun receive(
+        call: Call,
+        part: PinnedPart,
+        jarPart: File,
+        from: Long,
+        onProgress: (Long, Long) -> Unit,
+    ) {
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
@@ -264,6 +297,7 @@ class PinnedPartFetcher(
                             coroutineContext.ensureActive()
                             val read = input.read(buffer)
                             if (read < 0) break
+                            coroutineContext.ensureActive()
                             if (read.toLong() > part.jarSize - done) {
                                 exceeded = true
                                 break
@@ -289,8 +323,6 @@ class PinnedPartFetcher(
             if (isStorageFull(e)) throw e
             if (isOffline(e)) throw PartFetchException.offline(part.label, part.jarSize)
             throw PartFetchException.interrupted(part.label, e)
-        } finally {
-            completion?.dispose()
         }
     }
 

@@ -1804,7 +1804,8 @@ class DownloadManager(
         }
         torrentPartWaits.remove(id)?.cancel()
         lateinit var waitJob: Job
-        waitJob = scope.launch {
+        // Started only once it is kept below: it takes itself out again as it ends, which may be at once
+        waitJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 part.ensureReady { done, total ->
                     withRun(id, run) {
@@ -1831,6 +1832,7 @@ class DownloadManager(
             }
         }
         torrentPartWaits[id] = waitJob
+        waitJob.start()
     }
 
     private fun startTorrentEngine(id: Long, run: Long, t: DownloadTask, torrents: TorrentDownloader) {

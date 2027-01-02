@@ -30,6 +30,10 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -332,6 +336,57 @@ class PinnedPartFetcherTest {
 
         assertTrue("expected CancellationException, got $caught", caught is CancellationException)
         assertFalse(fetcher.targetFile(part).exists())
+    }
+
+    @Test
+    fun `stopping a transfer that has stalled lets the next one carry on at once from what arrived`() = runBlocking {
+        val payload = Random(11).nextBytes(256 * 1024)
+        val jar = buildJar("lib/arm64-v8a/libtorrent4j.so", payload)
+        val jarBytes = jar.readBytes()
+        val part = partFor(jar, payload)
+        val half = jarBytes.size / 2
+
+        // The first answer says the whole length, sends half of it, and then nothing more with the line still open
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { stalled ->
+            val accepted = CompletableDeferred<Socket>()
+            val serving = launch(Dispatchers.IO) {
+                val socket = stalled.accept()
+                val request = socket.getInputStream().bufferedReader()
+                generateSequence { request.readLine() }.takeWhile { it.isNotEmpty() }.count()
+                socket.getOutputStream().apply {
+                    write("HTTP/1.1 200 OK\r\nContent-Length: ${jarBytes.size}\r\n\r\n".toByteArray())
+                    write(jarBytes, 0, half)
+                    flush()
+                }
+                accepted.complete(socket)
+            }
+            val fetcher = fetcher()
+            val halfArrived = CompletableDeferred<Unit>()
+            val stopped = launch(Dispatchers.IO) {
+                fetcher.ensureReady(part.copy(url = "http://127.0.0.1:${stalled.localPort}/part.jar")) { done, _ ->
+                    if (done >= half) halfArrived.complete(Unit)
+                }
+            }
+            withTimeout(10_000) { halfArrived.await() }
+            stopped.cancel()
+            stopped.join()
+            serving.join()
+
+            // Well before the client's own read timeout, Chaya has hung up
+            accepted.await().use { socket ->
+                socket.soTimeout = 5_000
+                val end = runCatching { socket.getInputStream().read() }
+                assertFalse("the stalled transfer was still open", end.exceptionOrNull() is SocketTimeoutException)
+            }
+
+            server.enqueue(
+                MockResponse().setResponseCode(206)
+                    .setBody(Buffer().write(jarBytes, half, jarBytes.size - half)),
+            )
+            val result = withTimeout(5_000) { fetcher.ensureReady(part) }
+            assertArrayEquals(payload, result.readBytes())
+            assertEquals("bytes=$half-", server.takeRequest().getHeader("Range"))
+        }
     }
 
     @Test
