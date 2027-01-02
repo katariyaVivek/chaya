@@ -150,6 +150,8 @@ These are deliberate scope decisions, not open bugs.
 - **Players fed only through `MediaSource`** on other sites, where no file or manifest ever
   crosses the network. Supporting them would need a custom media pipeline or Chromium-level hooks.
 - **Live broadcasts**, and videos with nothing saveable; Chaya says so instead of trying.
+
+  On Windows, when a web page plays an unencrypted or AES-128 live HLS stream with a retained sliding window, the browser bar offers a one-press pill to save the recent past window (with a *Live clip* side sheet for other lengths) as an MP4 in the Library. Continuous live recording, DRM-protected live streams, live DASH streams, and live clipping on Android are not supported.
 - **Players embedded from another server, on an old WebView.** Video in such a frame is found by a
   script that runs inside it, which needs Android System WebView with document-start scripts (any
   recent version). A frame's player that gets its stream some other way than its own requests (a

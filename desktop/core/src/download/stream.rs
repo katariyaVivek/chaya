@@ -29,13 +29,13 @@ use super::http::{same_http_origin, until_stopped, without_credentials, Outcome,
 pub const AT_ONCE: usize = 3;
 
 /// Tries after a dropped connection, transient server error, or incomplete response, and how long to wait before each.
-const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+pub(crate) const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// Maximum bytes buffered in memory for an AES-128 key.
 const MAX_KEY_BYTES: usize = 16;
 
 /// Maximum bytes buffered in memory for an HLS playlist.
-const MAX_PLAYLIST_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PLAYLIST_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum bytes buffered in memory for one stream piece. A piece is a few seconds of video; 4K at 80 Mbit/s in
 /// 10-second pieces is 100 MB, so this leaves room for real streams while a server that never stops sending is
@@ -61,6 +61,58 @@ pub(crate) struct Key {
 
 /// The key named by the last `EXT-X-KEY`: its address, and the IV it gives, if any.
 type KeyInForce = Option<(Url, Option<[u8; 16]>)>;
+
+/// `#EXT-X-PLAYLIST-TYPE` value in an HLS media playlist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaylistType {
+    Vod,
+    Event,
+    Other(String),
+}
+
+/// One media segment in an HLS media playlist, with its timing, sequence number, and active `#EXT-X-MAP`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MediaSegment {
+    pub piece: Piece,
+    /// Duration from `#EXTINF` in seconds.
+    pub duration_secs: f64,
+    /// Media sequence number (`EXT-X-MEDIA-SEQUENCE` + segment index).
+    pub sequence: u64,
+    /// Timestamp from `#EXT-X-PROGRAM-DATE-TIME`, if present on this segment.
+    pub program_date_time: Option<String>,
+    /// Whether `#EXT-X-DISCONTINUITY` immediately preceded this segment.
+    pub discontinuity: bool,
+    /// Active `#EXT-X-MAP` initialization section required before decoding this segment, if any.
+    pub map: Option<Piece>,
+}
+
+/// A parsed HLS media playlist with liveness and timing metadata.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MediaPlaylist {
+    pub segments: Vec<MediaSegment>,
+    pub endlist: bool,
+    pub media_sequence: u64,
+    pub target_duration: Option<f64>,
+    pub playlist_type: Option<PlaylistType>,
+}
+
+impl MediaPlaylist {
+    /// Whether this media playlist represents a live broadcast (no `#EXT-X-ENDLIST`, not `VOD`, and has segments).
+    pub fn is_live(&self) -> bool {
+        !self.endlist && self.playlist_type != Some(PlaylistType::Vod) && !self.segments.is_empty()
+    }
+
+    /// Exact total duration in seconds across all `#EXTINF` segments in this playlist.
+    pub fn total_duration_secs(&self) -> f64 {
+        self.segments.iter().map(|s| s.duration_secs).sum()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ParsedPlaylist {
+    Variants(Vec<(u64, Url)>),
+    Media(MediaPlaylist),
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Playlist {
@@ -219,13 +271,32 @@ async fn pieces_of(
 
 /// Reads an HLS playlist (RFC 8216), with addresses in it taken relative to `base`.
 pub(crate) fn parse(text: &str, base: &Url) -> Result<Playlist, DownloadError> {
+    match parse_detailed(text, base)? {
+        ParsedPlaylist::Variants(variants) => Ok(Playlist::Variants(variants)),
+        ParsedPlaylist::Media(media) => {
+            let mut pieces = Vec::new();
+            let mut map_written: Option<Piece> = None;
+            for segment in media.segments {
+                if let Some(init) = segment.map.filter(|m| map_written.as_ref() != Some(m)) {
+                    map_written = Some(init.clone());
+                    pieces.push(init);
+                }
+                pieces.push(segment.piece);
+            }
+            Ok(Playlist::Pieces(pieces))
+        }
+    }
+}
+
+/// Reads an HLS playlist (RFC 8216) with full liveness, timing, sequence, discontinuity, and init-map metadata.
+pub(crate) fn parse_detailed(text: &str, base: &Url) -> Result<ParsedPlaylist, DownloadError> {
     let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.is_empty());
     if !lines.next().is_some_and(|first| first.starts_with("#EXTM3U")) {
         return Err(DownloadError::UnreadableStream);
     }
     let address = |uri: &str| base.join(uri).map_err(|_| DownloadError::UnreadableStream);
     let mut variants = Vec::new();
-    let mut pieces = Vec::new();
+    let mut segments_out = Vec::new();
     // The bandwidth of the quality the next address is the playlist of.
     let mut variant: Option<u64> = None;
     let mut sequence = 0u64;
@@ -233,9 +304,14 @@ pub(crate) fn parse(text: &str, base: &Url) -> Result<Playlist, DownloadError> {
     let mut segments = 0u64;
     let mut key: KeyInForce = None;
     let mut map: Option<Piece> = None;
-    let mut map_written: Option<Piece> = None;
     let mut range: Option<(u64, Option<u64>)> = None;
     let mut previous_end: Option<(Url, u64)> = None;
+    let mut endlist = false;
+    let mut target_duration: Option<f64> = None;
+    let mut playlist_type: Option<PlaylistType> = None;
+    let mut extinf_duration: Option<f64> = None;
+    let mut program_date_time: Option<String> = None;
+    let mut discontinuity = false;
 
     for line in lines {
         if let Some(tag) = line.strip_prefix('#') {
@@ -244,7 +320,36 @@ pub(crate) fn parse(text: &str, base: &Url) -> Result<Playlist, DownloadError> {
                 "EXT-X-STREAM-INF" => {
                     variant = Some(attributes(value).get("BANDWIDTH").and_then(|b| b.parse().ok()).unwrap_or(0));
                 }
-                "EXT-X-MEDIA-SEQUENCE" => sequence = value.parse().unwrap_or(0),
+                "EXT-X-MEDIA-SEQUENCE" => sequence = value.trim().parse().unwrap_or(0),
+                "EXT-X-TARGETDURATION" => {
+                    target_duration = value.trim().parse::<f64>().ok().filter(|d| d.is_finite() && *d >= 0.0);
+                }
+                "EXT-X-PLAYLIST-TYPE" => {
+                    let kind = value.trim().to_ascii_uppercase();
+                    playlist_type = match kind.as_str() {
+                        "VOD" => Some(PlaylistType::Vod),
+                        "EVENT" => Some(PlaylistType::Event),
+                        "" => None,
+                        _ => Some(PlaylistType::Other(kind)),
+                    };
+                }
+                "EXT-X-ENDLIST" => endlist = true,
+                "EXTINF" => {
+                    let dur = value
+                        .split(',')
+                        .next()
+                        .and_then(|d| d.trim().parse::<f64>().ok())
+                        .filter(|d| d.is_finite() && *d >= 0.0)
+                        .unwrap_or(0.0);
+                    extinf_duration = Some(dur);
+                }
+                "EXT-X-PROGRAM-DATE-TIME" => {
+                    let pdt = value.trim();
+                    if !pdt.is_empty() {
+                        program_date_time = Some(pdt.to_string());
+                    }
+                }
+                "EXT-X-DISCONTINUITY" => discontinuity = true,
                 "EXT-X-KEY" => key = key_of(&attributes(value), &address)?,
                 "EXT-X-MAP" => {
                     let a = attributes(value);
@@ -266,11 +371,6 @@ pub(crate) fn parse(text: &str, base: &Url) -> Result<Playlist, DownloadError> {
             variants.push((bandwidth, url));
             continue;
         }
-        // An initialization section goes before the first piece that needs it.
-        if let Some(init) = map.clone().filter(|m| map_written.as_ref() != Some(m)) {
-            map_written = Some(init.clone());
-            pieces.push(init);
-        }
         let range = range.take().map(|(length, offset)| {
             let start =
                 offset.or_else(|| previous_end.as_ref().filter(|(at, _)| *at == url).map(|(_, end)| *end)).unwrap_or(0);
@@ -279,13 +379,27 @@ pub(crate) fn parse(text: &str, base: &Url) -> Result<Playlist, DownloadError> {
         if let Some((start, length)) = range {
             previous_end = Some((url.clone(), start + length));
         }
-        let key = key_at(&key, sequence + segments);
-        pieces.push(Piece { url, range, key });
+        let seq = sequence + segments;
+        let piece_key = key_at(&key, seq);
+        segments_out.push(MediaSegment {
+            piece: Piece { url, range, key: piece_key },
+            duration_secs: extinf_duration.take().unwrap_or(0.0),
+            sequence: seq,
+            program_date_time: program_date_time.take(),
+            discontinuity: std::mem::take(&mut discontinuity),
+            map: map.clone(),
+        });
         segments += 1;
     }
-    match (variants.is_empty(), pieces.is_empty()) {
-        (false, _) => Ok(Playlist::Variants(variants)),
-        (true, false) => Ok(Playlist::Pieces(pieces)),
+    match (variants.is_empty(), segments_out.is_empty()) {
+        (false, _) => Ok(ParsedPlaylist::Variants(variants)),
+        (true, false) => Ok(ParsedPlaylist::Media(MediaPlaylist {
+            segments: segments_out,
+            endlist,
+            media_sequence: sequence,
+            target_duration,
+            playlist_type,
+        })),
         (true, true) => Err(DownloadError::UnreadableStream),
     }
 }
@@ -378,14 +492,14 @@ async fn note(log: &Path, count: usize, bytes: u64, of: usize) -> Result<(), Dow
 /// The headers a stream's requests carry. Credentials (`Cookie`, `Authorization`, `Proxy-Authorization`, e.g. from
 /// a page's sign-in in `Source::session`) go only to the HTTP(S) origin of the stream's own address; pieces,
 /// playlists and keys from another origin get the rest, as a browser's would not get them.
-struct Sent<'a> {
+pub(crate) struct Sent<'a> {
     source: Option<Url>,
     all: &'a BTreeMap<String, String>,
     elsewhere: BTreeMap<String, String>,
 }
 
 impl<'a> Sent<'a> {
-    fn new(source: &'a Source) -> Sent<'a> {
+    pub(crate) fn new(source: &'a Source) -> Sent<'a> {
         Sent {
             source: Url::parse(&source.url).ok(),
             all: &source.headers,
@@ -394,7 +508,7 @@ impl<'a> Sent<'a> {
     }
 
     /// The headers for a request to `url`.
-    fn to(&self, url: &Url) -> &BTreeMap<String, String> {
+    pub(crate) fn to(&self, url: &Url) -> &BTreeMap<String, String> {
         if self.source.as_ref().is_some_and(|origin| same_http_origin(url, origin)) {
             self.all
         } else {
@@ -404,7 +518,7 @@ impl<'a> Sent<'a> {
 }
 
 /// Fetches `piece` and decrypts it when it is encrypted.
-async fn fetch_piece(
+pub(crate) async fn fetch_piece(
     client: &Client,
     headers: &Sent<'_>,
     piece: &Piece,
@@ -471,7 +585,7 @@ async fn fetch_bytes(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn fetch_bytes_inner(
+pub(crate) async fn fetch_bytes_inner(
     client: &Client,
     headers: &BTreeMap<String, String>,
     url: &Url,
@@ -1936,5 +2050,57 @@ mod tests {
             assert!(elapsed < Duration::from_secs(10), "{label}: expected immediate stop, took {elapsed:?}");
             assert_eq!(path_hits(&server, target_path), 1, "{label}: must not issue another request after stop");
         }
+    }
+
+    #[test]
+    fn parse_detailed_records_live_tags_durations_timestamps_and_maps() {
+        let base = Url::parse("https://live.example/hls/stream.m3u8").unwrap();
+        let text = "\
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:6
+#EXT-X-MEDIA-SEQUENCE:42
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-MAP:URI=\"init.mp4\"
+#EXT-X-PROGRAM-DATE-TIME:2027-01-02T10:00:00Z
+#EXTINF:5.5,
+seg42.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-PROGRAM-DATE-TIME:2027-01-02T10:00:06Z
+#EXTINF:6.0,live title
+seg43.m4s
+";
+        let ParsedPlaylist::Media(media) = parse_detailed(text, &base).unwrap() else {
+            panic!("expected media playlist");
+        };
+        assert!(media.is_live());
+        assert!(!media.endlist);
+        assert_eq!(media.media_sequence, 42);
+        assert_eq!(media.target_duration, Some(6.0));
+        assert_eq!(media.playlist_type, Some(PlaylistType::Event));
+        assert!((media.total_duration_secs() - 11.5).abs() < 1e-6);
+        assert_eq!(media.segments.len(), 2);
+        assert_eq!(media.segments[0].sequence, 42);
+        assert_eq!(media.segments[0].program_date_time.as_deref(), Some("2027-01-02T10:00:00Z"));
+        assert!(!media.segments[0].discontinuity);
+        assert_eq!(media.segments[0].map.as_ref().unwrap().url.as_str(), "https://live.example/hls/init.mp4");
+        assert_eq!(media.segments[1].sequence, 43);
+        assert!(media.segments[1].discontinuity);
+        assert_eq!(media.segments[1].program_date_time.as_deref(), Some("2027-01-02T10:00:06Z"));
+        assert_eq!(media.segments[1].map.as_ref().unwrap().url.as_str(), "https://live.example/hls/init.mp4");
+    }
+
+    #[test]
+    fn parse_detailed_marks_endlist_and_vod_as_not_live() {
+        let base = Url::parse("https://vod.example/index.m3u8").unwrap();
+        let with_endlist = "#EXTM3U\n#EXTINF:4.0,\na.ts\n#EXT-X-ENDLIST\n";
+        let ParsedPlaylist::Media(m1) = parse_detailed(with_endlist, &base).unwrap() else { panic!() };
+        assert!(!m1.is_live());
+        assert!(m1.endlist);
+
+        let vod_type = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4.0,\na.ts\n";
+        let ParsedPlaylist::Media(m2) = parse_detailed(vod_type, &base).unwrap() else { panic!() };
+        assert!(!m2.is_live());
+        assert_eq!(m2.playlist_type, Some(PlaylistType::Vod));
     }
 }

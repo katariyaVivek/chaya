@@ -149,6 +149,11 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   on-device cut from the video's subtitles and chapters, preview kept vs. skipped segments live on the seek bar,
   restore any dimmed gap with a tap, and jump across skipped passages through `PlaybackService` in full screen,
   picture-in-picture, and with the screen off.
+- **Live HLS past-window clipping, on Windows.** Done: when a browsed page plays a live HLS stream, the browser bar
+  shows a *Live* badge and a one-press pill (*Save the last 2 minutes*, or the stream's actual retained window when
+  shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live
+  clip* side sheet for *Last 30 seconds*, *Last 2 minutes*, and *All available*. Segments are fetched oldest-first
+  so fast-moving sliding windows drop as little as possible, and any already-evicted segments are skipped honestly.
 
 ## Next
 

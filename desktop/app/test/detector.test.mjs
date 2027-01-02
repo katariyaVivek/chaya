@@ -399,3 +399,123 @@ test('Desktop detector sniffs #EXTM3U and <MPD> without Content-Length, filters 
     ],
   );
 });
+
+test('live HLS media playlists report exact buffered duration on every refresh and never mark VOD or loading playlists live', async () => {
+  let fetchCalls = 0;
+  let liveBody = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXT-X-MEDIA-SEQUENCE:10',
+    '#EXTINF:6.0,',
+    'seg10.ts',
+    '#EXTINF:6.0,',
+    'seg11.ts',
+    '#EXTINF:6.0,',
+    'seg12.ts',
+  ].join('\n');
+
+  const vodBody = [
+    '#EXTM3U',
+    '#EXT-X-PLAYLIST-TYPE:VOD',
+    '#EXTINF:10.0,',
+    'v1.ts',
+    '#EXT-X-ENDLIST',
+  ].join('\n');
+
+  const masterBody = [
+    '#EXTM3U',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1200000',
+    'live.m3u8',
+  ].join('\n');
+
+  let releaseInFlightVod;
+  const inFlightVodGate = new Promise((r) => { releaseInFlightVod = r; });
+
+  const env = createDesktopEnv({
+    fakeFetch: async (url) => {
+      fetchCalls++;
+      if (url === 'https://stream.example/loading-vod.m3u8') {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          headers: new Headers({ 'Content-Type': 'application/vnd.apple.mpegurl' }),
+          clone: () => {
+            const encoder = new TextEncoder();
+            let sent = 0;
+            const stream = new ReadableStream({
+              async pull(controller) {
+                if (sent === 0) {
+                  sent++;
+                  controller.enqueue(encoder.encode('#EXTM3U\n#EXTINF:10.0,\nv1.ts\n'));
+                } else {
+                  await inFlightVodGate;
+                  controller.enqueue(encoder.encode('#EXT-X-ENDLIST\n'));
+                  controller.close();
+                }
+              },
+            });
+            return new Response(stream, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
+          },
+        };
+      }
+      const body = url.endsWith('/live.m3u8')
+        ? liveBody
+        : url.endsWith('/vod.m3u8')
+          ? vodBody
+          : masterBody;
+      return {
+        ok: true,
+        status: 200,
+        url,
+        headers: new Headers({ 'Content-Type': 'application/vnd.apple.mpegurl' }),
+        clone: () => new Response(body, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }),
+      };
+    },
+  });
+
+  const ctx = env.load();
+  await ctx.window.fetch('https://stream.example/master.m3u8');
+  await ctx.window.fetch('https://stream.example/vod.m3u8');
+  await ctx.window.fetch('https://stream.example/loading-vod.m3u8');
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+
+  // Neither master, VOD, nor an in-flight VOD playlist (without #EXT-X-ENDLIST yet) may appear as live.
+  let report = JSON.parse(ctx.window[KEY]());
+  assert.deepEqual(report.live, []);
+
+  // Finish loading the VOD playlist — still not live.
+  releaseInFlightVod();
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  report = JSON.parse(ctx.window[KEY]());
+  assert.deepEqual(report.live, []);
+
+  // Now the player loads a live media playlist (18s buffered).
+  await ctx.window.fetch('https://stream.example/live.m3u8');
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  report = JSON.parse(ctx.window[KEY]());
+  assert.equal(report.live.length, 1);
+  assert.equal(report.live[0].url, 'https://stream.example/live.m3u8');
+  assert.equal(report.live[0].availableSecs, 18);
+  assert.equal(report.live[0].segmentCount, 3);
+  assert.equal(report.live[0].mediaSequence, 10);
+
+  // On refresh, buffered duration grows to 24s (4 segments) and detector makes no fetches of its own.
+  liveBody += '\n#EXTINF:6.0,\nseg13.ts';
+  await ctx.window.fetch('https://stream.example/live.m3u8');
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  report = JSON.parse(ctx.window[KEY]());
+  assert.equal(report.live.length, 1);
+  assert.equal(report.live[0].availableSecs, 24);
+  assert.equal(report.live[0].segmentCount, 4);
+  assert.equal(fetchCalls, 5, 'detector must make zero requests of its own');
+
+  // If the stream later ends (#EXT-X-ENDLIST), it leaves report.live.
+  liveBody += '\n#EXT-X-ENDLIST';
+  await ctx.window.fetch('https://stream.example/live.m3u8');
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  report = JSON.parse(ctx.window[KEY]());
+  assert.deepEqual(report.live, []);
+});
+
