@@ -2328,3 +2328,25 @@ test('Find files and Your sites render with zero horizontal overflow at 720px, 6
     server.close();
   }
 });
+
+test('Speech model download-state tags distinguish Downloaded, Partly downloaded, and Not downloaded not by colour alone', () => {
+  const blockOf = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = css.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
+    return match ? match[1] : '';
+  };
+  const ready = blockOf('.model__tag--ready');
+  const part = blockOf('.model__tag--part');
+  const absent = blockOf('.model__tag--absent');
+  assert.ok(ready, 'expected .model__tag--ready rule in app.css');
+  assert.ok(part, 'expected .model__tag--part rule in app.css');
+  assert.ok(absent, 'expected .model__tag--absent rule in app.css');
+  assert.match(ready, /color\s*:\s*var\(--text\)/, 'Downloaded tag uses primary text contrast');
+  assert.match(part, /background\s*:\s*var\(--wash\)/, 'Partly downloaded tag uses subtle wash fill');
+  assert.match(part, /border-color\s*:\s*var\(--scroll-thumb\)/, 'Partly downloaded tag has a hairline border');
+  assert.match(absent, /background\s*:\s*none/, 'Not downloaded tag is unfilled/hollow');
+  assert.match(absent, /border\s*:\s*1px\s+dashed\s+var\(--scroll-thumb\)|border-style\s*:\s*dashed/, 'Not downloaded tag uses a dashed border');
+  assert.match(absent, /font-weight\s*:\s*400/, 'Not downloaded tag uses lighter regular font weight');
+  assert.match(absent, /color\s*:\s*var\(--muted\)/, 'Not downloaded tag uses muted text color');
+});
+
