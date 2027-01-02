@@ -40,6 +40,7 @@ import java.io.FileOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -80,7 +81,7 @@ class CutViewsTest {
     }
 
     @Test
-    fun `I have pill appears only when subtitles exist and opens CutSheet`() {
+    fun `the Short version pill opens its sheet`() {
         var hasSubtitles by mutableStateOf(false)
         var opened by mutableStateOf(false)
 
@@ -95,16 +96,45 @@ class CutViewsTest {
             }
         }
 
-        composeRule.onNodeWithText("I have…").assertDoesNotExist()
+        composeRule.onNodeWithText("Short version").assertDoesNotExist()
 
         hasSubtitles = true
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("I have…").assertIsDisplayed().performClick()
-        assertTrue("Tapping 'I have…' should open CutSheet", opened)
+        composeRule.onNodeWithText("Short version").assertIsDisplayed().performClick()
+        assertTrue("Tapping 'Short version' should open CutSheet", opened)
     }
 
     @Test
-    fun `moving the time dial updates preview plan and seek bar live before Play cut is pressed`() {
+    fun `a video with little speech in it offers no short version`() {
+        // As the owner saw it: 10:46 long, 1:14 of speech in twelve places
+        val lines = List(12) { i -> SubtitleLine(i * 53_000L, i * 53_000L + 6_200L, "A few words, number $i.") }
+        val spoken = CutEngine.spokenMs(lines)
+
+        assertEquals(74_400L, spoken)
+        assertNull(longestCutMs(spoken))
+        assertNull(longestCutMs(0L))
+        assertNull(longestCutMs(150_000L))
+        assertEquals(150_000L, longestCutMs(150_001L))
+    }
+
+    @Test
+    fun `every length the dial offers leaves something out`() {
+        val (lines, durationMs) = sampleTranscript()
+        val spoken = CutEngine.spokenMs(lines)
+        val longest = checkNotNull(longestCutMs(spoken))
+
+        for (target in CutEngine.MIN_TARGET_MS..longest step 30_000L) {
+            val plan = CutEngine.build(lines = lines, videoDurationMs = durationMs, targetDurationMs = target)
+            assertFalse("Nothing left out at $target", plan.isFullVideo)
+            assertTrue(plan.playedDurationMs in 1..target)
+        }
+        assertEquals(longest, snapCutTargetMs(durationMs, longest))
+        assertEquals(CutEngine.MIN_TARGET_MS, snapCutTargetMs(0L, longest))
+        assertTrue(defaultCutTargetMs(spoken, longest) in CutEngine.MIN_TARGET_MS..longest)
+    }
+
+    @Test
+    fun `moving the time dial updates preview plan and seek bar live before it is played`() {
         val (lines, durationMs) = sampleTranscript()
         var playCutPressed = false
         var fullVideoPressed = false
@@ -129,6 +159,7 @@ class CutViewsTest {
                     )
                     CutSheet(
                         videoDurationMs = durationMs,
+                        longestMs = checkNotNull(longestCutMs(CutEngine.spokenMs(lines))),
                         targetMs = targetMs,
                         plan = plan,
                         onTargetChange = { targetMs = it },
@@ -145,7 +176,7 @@ class CutViewsTest {
         assertFalse(playCutPressed)
 
         // Move the time dial to 360_000 ms (6:00) via semantics action: updates live before Play cut is tapped
-        composeRule.onNodeWithContentDescription("Available time")
+        composeRule.onNodeWithContentDescription("Length of the short version")
             .performSemanticsAction(SemanticsActions.SetProgress) { it(360_000f) }
         composeRule.waitForIdle()
 
@@ -156,10 +187,10 @@ class CutViewsTest {
         )
         assertFalse("Play cut has not been pressed yet", playCutPressed)
 
-        composeRule.onNodeWithText("Play cut").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Play short version").assertIsDisplayed().performClick()
         assertTrue(playCutPressed)
 
-        composeRule.onNodeWithText("Full video").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Play full video").assertIsDisplayed().performClick()
         assertTrue(fullVideoPressed)
     }
 
@@ -313,12 +344,13 @@ class CutViewsTest {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         androidx.compose.material3.Text(
-                            text = "I have…",
+                            text = "Short version",
                             color = com.chaya.app.ui.theme.NightInk,
                             style = androidx.compose.material3.MaterialTheme.typography.titleLarge,
                         )
                         CutSheetBody(
                             videoDurationMs = durationMs,
+                            longestMs = checkNotNull(longestCutMs(CutEngine.spokenMs(lines))),
                             targetMs = 180_000L,
                             plan = plan,
                             onTargetChange = {},

@@ -605,7 +605,7 @@ class PlayerFontScalingLayoutTest {
         verifyChapterSheetTimestamps(2.0f)
 
     // -----------------------------------------------------------------------------------------
-    // 10. CutSheet: single-line target time + Play cut / Full video action pair at 1.5x & 2.0x
+    // 10. CutSheet: what plays + Play short version / Play full video action pair at 1.5x & 2.0x
     // -----------------------------------------------------------------------------------------
 
     private fun verifyCutSheet(scale: Float) {
@@ -622,6 +622,7 @@ class PlayerFontScalingLayoutTest {
         setScaledContent {
             CutSheet(
                 videoDurationMs = 900_000L,
+                longestMs = 840_000L,
                 targetMs = 300_000L,
                 plan = plan,
                 onTargetChange = {},
@@ -630,8 +631,8 @@ class PlayerFontScalingLayoutTest {
                 onDismiss = {},
             )
         }
-        assertSingleLineTimestamp("CutSheet target time at ${scale}x", "5:00")
-        assertActionPairFits("Play cut", "Full video", scale, scrollFirst = true)
+        composeRule.onNodeWithText("Plays 5:00 of 15:00").assertExists()
+        assertActionPairFits("Play short version", "Play full video", scale, scrollFirst = true)
     }
 
     @Test
@@ -676,7 +677,7 @@ class PlayerFontScalingLayoutTest {
         val chapterBounds = composeRule.onNode(hasContentDescription("Chapters")).assertIsDisplayed().getUnclippedBoundsInRoot()
         assertWithinPhoneWidth("ChapterButton at ${scale}x", chapterBounds)
         val clipsBounds = assertActionFits("2 clips", minHeight = 32.dp)
-        val cutBounds = assertActionFits("5:00 cut")
+        val cutBounds = assertActionFits("Short version · 5:00")
         assertFalse("Chapter and Clips pills overlap at ${scale}x", overlaps(chapterBounds, clipsBounds))
         assertFalse("Chapter and Cut pills overlap at ${scale}x", overlaps(chapterBounds, cutBounds))
         assertFalse("Clips and Cut pills overlap at ${scale}x", overlaps(clipsBounds, cutBounds))
