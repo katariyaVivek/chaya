@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(chaya_speech C CXX)
 
-# The patch makes the models about twice as fast on ARM: a matrix is laid out for ggml's ARM matrix code as it is read,
+# The patch makes the models nearly twice as fast on ARM: a matrix is laid out for ggml's ARM matrix code as it is read,
 # which transcribe.cpp doesn't ask for, and attention over a length that isn't a multiple of four uses the quick code too.
 # The sources are named after the patch, so a changed patch is applied to fresh ones, once.
 set(TRANSCRIBE_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/patches/transcribe-fast-weights.patch)

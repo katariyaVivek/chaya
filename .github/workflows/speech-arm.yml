@@ -1,0 +1,69 @@
+name: Speech on ARM
+
+# Phones are ARM and every other check runs on a PC's processor, so this builds transcribe.cpp as the phone's fast build
+# does (app/src/main/cpp/CMakeLists.txt, with its patch), on an ARM machine. It checks the patched matrix products, and
+# that Cohere Transcribe Nano hears the JFK sample the same with its weights laid out for ARM as without, and prints how
+# long each took.
+
+on:
+  pull_request:
+    paths: ['app/src/main/cpp/**', '.github/workflows/speech-arm.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speech-arm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  speech-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build as the phone's
+        run: |
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q ninja-build clang ffmpeg > /dev/null
+          cpp=$PWD/app/src/main/cpp
+          commit=$(grep -oE 'GIT_TAG [0-9a-f]{40}' $cpp/CMakeLists.txt | cut -d' ' -f2)
+          arch=$(grep -oE 'GGML_CPU_ARM_ARCH=[^ ]+' $cpp/CMakeLists.txt)
+          git clone -q https://github.com/handy-computer/transcribe.cpp ../tc
+          cd ../tc && git checkout -q "$commit" && git apply "$cpp/patches/transcribe-fast-weights.patch"
+          cmake -S . -B b -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF "-D$arch"
+          ninja -C b transcribe-cli
+          clang++ -O2 -std=c++17 -Iggml/include "$cpp/tests/products.cpp" $(find b -name 'libggml.a') \
+            $(find b -name 'libggml-cpu.a') $(find b -name 'libggml-base.a') -lpthread -ldl -lm -o products
+
+      - name: Matrix products
+        run: ../tc/products
+
+      - name: The model, from the cache
+        uses: actions/cache@v4
+        with:
+          path: nano.gguf
+          key: speech-arm-${{ hashFiles('app/src/main/java/com/chaya/app/speech/SpeechModels.kt') }}
+
+      - name: The same words either way
+        run: |
+          models=app/src/main/java/com/chaya/app/speech/SpeechModels.kt
+          at=$(grep -oE 'https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/[0-9a-f]+' $models)
+          file=$(grep -oE 'cohere-transcribe-2.0-nano-[A-Z0-9_]+\.gguf' $models | head -1)
+          sum=$(grep -F "$file" $models | grep -oE '[0-9a-f]{64}')
+          [ -f nano.gguf ] || curl -sSfL --retry 3 -o nano.gguf "$at/$file"
+          echo "$sum  nano.gguf" | sha256sum -c
+          ffmpeg -v error -stream_loop 2 -i desktop/core/tests/fixtures/jfk.m4a -t 28 -ar 16000 -ac 1 -c:a pcm_s16le s.wav
+          for plain in 1 0; do
+            TRANSCRIBE_NO_REPACK=$plain ../tc/b/bin/transcribe-cli -m nano.gguf --threads 4 --timestamps word s.wav > $plain.txt 2> $plain.log
+            echo "plain=$plain: $(grep -oE 'encode=.*' $plain.log)"
+          done
+          grep '^text' 0.txt | tee fast.txt
+          grep -q 'ask not what your country can do for you' fast.txt
+          grep '^text' 1.txt | diff - fast.txt
