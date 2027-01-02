@@ -6,16 +6,17 @@ project(chaya_speech C CXX)
 
 # The patch makes the models about twice as fast on ARM: a matrix is laid out for ggml's ARM matrix code as it is read,
 # which transcribe.cpp doesn't ask for, and attention over a length that isn't a multiple of four uses the quick code too.
-# The sources' folder is named after the patch, so a changed patch is applied to fresh sources.
+# The sources are named after the patch, so a changed patch is applied to fresh ones, once.
 set(TRANSCRIBE_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/patches/transcribe-fast-weights.patch)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TRANSCRIBE_PATCH})
 file(SHA256 ${TRANSCRIBE_PATCH} PATCH_SUM)
 string(SUBSTRING ${PATCH_SUM} 0 8 PATCH_SUM)
+set(SOURCES transcribe-${PATCH_SUM})
 
 include(FetchContent)
 FetchContent_Declare(
-    transcribe
-    SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/transcribe-${PATCH_SUM}
+    ${SOURCES}
+    UPDATE_DISCONNECTED ON
     PATCH_COMMAND git apply --whitespace=nowarn ${TRANSCRIBE_PATCH}
     GIT_REPOSITORY https://github.com/handy-computer/transcribe.cpp
     # v0.6.0
@@ -28,10 +29,12 @@ set(TRANSCRIBE_INSTALL OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-FetchContent_GetProperties(transcribe)
-if(NOT transcribe_POPULATED)
-    FetchContent_Populate(transcribe)
+FetchContent_GetProperties(${SOURCES})
+if(NOT ${SOURCES}_POPULATED)
+    FetchContent_Populate(${SOURCES})
 endif()
+set(transcribe_SOURCE_DIR ${${SOURCES}_SOURCE_DIR})
+set(transcribe_BINARY_DIR ${${SOURCES}_BINARY_DIR})
 # It looks for its headers under the top of the build, which here is this folder
 include_directories(${transcribe_SOURCE_DIR}/include)
 add_subdirectory(${transcribe_SOURCE_DIR} ${transcribe_BINARY_DIR} EXCLUDE_FROM_ALL)

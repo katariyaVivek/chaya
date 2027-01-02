@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
-index 36b8005..6af698b 100644
+index 36b8005..96f64c9 100644
 --- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
 +++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
 @@ -54,6 +54,7 @@
@@ -10,7 +10,7 @@ index 36b8005..6af698b 100644
  #include <array>
  #include <type_traits>
  
-@@ -572,7 +573,7 @@ class tinyBLAS {
+@@ -572,9 +573,24 @@ class tinyBLAS {
      }
  
      bool matmul(int64_t m, int64_t n) {
@@ -18,8 +18,25 @@ index 36b8005..6af698b 100644
 +#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__) && !defined(__ARM_NEON)
          if (k % KN != 0)
              return false;
++#endif
++#if defined(__ARM_NEON)
++        // Chaya: rows over a multiple of four (attention over 351 steps has three), which would leave the whole product to one
++        // dot product at a time. They are taken here, a thread to each column, and the rest below.
++        if (m > 4 && m % 4 != 0) {
++            const int64_t whole = m - m % 4;
++            for (int64_t j = params->ith; j < n; j += params->nth) {
++                switch (m - whole) {
++                    case 3: gemm_bloc<3, 1>(whole, j); break;
++                    case 2: gemm_bloc<2, 1>(whole, j); break;
++                    default: gemm_bloc<1, 1>(whole, j); break;
++                }
++            }
++            m = whole;
++        }
  #endif
-@@ -670,6 +671,26 @@ class tinyBLAS {
+         // compute RM for only need tile with size RM&RM-1
+ #if VECTOR_REGISTERS == 32
+@@ -670,6 +686,26 @@ class tinyBLAS {
                  }
              }
          }
