@@ -45,6 +45,7 @@
   <symbol id="i-sync" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></symbol>
   <symbol id="i-library" viewBox="0 0 24 24"><path d="M5 5h3.5v14H5zM10.5 5H14v14h-3.5zM16.5 6.2l3.3.9-3 12.2-3.3-.9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6.5 9.5L12 15l5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <!-- The sidebar (Stage): Chaya, its places, and what the library holds. While a page is open it narrows to a rail, so the
@@ -229,6 +230,13 @@
       <span class="sr-only" id="find-files-hint"></span>
     </div>
     <div class="page-nav" data-browsing hidden>
+      <div class="live-controls" id="live-controls" hidden>
+        <span class="live-badge glass"><span class="live-dot" aria-hidden="true"></span><span>Live</span></span>
+        <div class="live-split">
+          <button class="pill glass pressable live-save" type="button" id="live-save-now">Save the last 2 minutes</button>
+          <button class="icon-btn glass pressable live-chevron" type="button" id="live-sheet-toggle" aria-label="Choose clip length" title="Choose clip length" aria-expanded="false" aria-controls="live-panel"><svg aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        </div>
+      </div>
       <div class="media">
         <button class="pill glass pressable page-media" type="button" id="page-media" aria-expanded="false" aria-controls="media-panel" hidden><svg aria-hidden="true"><use href="#i-video"/></svg><span class="page-media__label"></span></button>
       </div>
@@ -314,6 +322,19 @@
         <button class="icon-btn pressable" type="button" id="found-panel-close" aria-label="Close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="found-panel__body" id="found-panel-body"></div>
+    </aside>
+    <aside class="sheet live-panel" id="live-panel" aria-labelledby="live-panel-title" hidden>
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="live-panel-title">Live clip</h2>
+        <button class="icon-btn pressable" type="button" id="live-panel-close" aria-label="Close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="live-panel__info">
+        <p class="live-panel__stream" id="live-panel-stream"></p>
+        <p class="live-panel__meta"><span class="live-dot" aria-hidden="true"></span><span id="live-panel-avail">Live</span></p>
+      </div>
+      <div class="live-panel__presets" id="live-panel-presets" role="group" aria-label="Clip length"></div>
+      <p class="live-panel__status" id="live-panel-status" role="status" aria-live="polite"></p>
+      <p class="live-panel__note">Saves to Library without stopping the live stream.</p>
     </aside>
   </div>
 

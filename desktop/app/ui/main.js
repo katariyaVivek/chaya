@@ -42,6 +42,7 @@ import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus, runningBadgeSuffix } from './shell.js';
 import { firstPick, offerFound } from './found.js';
+import { formatDuration, primaryPillLabel, primaryClipSeconds, clipPresets, savedClipMessage } from './live.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 import { seekKey, tabKey as playerTabKey, applyRovingTabIndex, moveRovingFocus } from './player-keys.js';
 import {
@@ -207,10 +208,11 @@ const panels = onePanel(
   (name, open) => {
     if (name === 'settings') drawSettings(open);
     else if (name === 'shield') drawShield(open);
+    else if (name === 'live') drawLive(open);
     else drawMedia(open);
   },
   {
-    panels: (name) => ({ settings: settingsPanel, shield: shieldPanel, media: mediaPanel }[name] ?? null),
+    panels: (name) => ({ settings: settingsPanel, shield: shieldPanel, media: mediaPanel, live: livePanel }[name] ?? null),
     fallback: () => {
       if (modals.size > 0) modals.focusTop();
     },
@@ -3916,6 +3918,7 @@ function setBrowsing(on) {
   }
   if (!on) {
     openShield(false);
+    openLive(false);
     showDownloads(false);
     hideNotice();
     forgetFound();
@@ -4176,7 +4179,7 @@ const PANEL_GAP = 0;
 
 /** The panel open over the page, if one is. */
 function openPanel() {
-  return { settings: settingsPanel, shield: shieldPanel, media: mediaPanel }[panels.open] ?? null;
+  return { settings: settingsPanel, shield: shieldPanel, media: mediaPanel, live: livePanel }[panels.open] ?? null;
 }
 
 /** Where the page goes: its place in the window, narrowed to what an open panel leaves beside it; null when that is
@@ -4294,7 +4297,10 @@ function hidePageStill() {
 /** The Library, a place: shown over Home or over a page, which it leaves as it was. Its narrowing applies only while
  *  it is shown, so rows are narrowed again. */
 function showDownloads(on) {
-  if (on) openMedia(false);
+  if (on) {
+    openMedia(false);
+    openLive(false);
+  }
   document.body.classList.toggle('showing-downloads', on);
   showStrip();
   showPlace();
@@ -4409,6 +4415,7 @@ function forgetFound() {
   shownFound = new Map();
   foundBox.querySelector('.found__list').replaceChildren();
   foundBox.hidden = true;
+  clearPageLive();
 }
 
 /** Looks a stream found on the page up for its qualities. */
@@ -4453,6 +4460,7 @@ async function askPage() {
     const page = await tauri.core.invoke('page_media');
     followPage(page.url);
     showPageMedia(page.items);
+    showPageLive(page.live);
     showShield(page.ads);
     // The address may have changed with nothing new found: what is there is offered again at the new one.
     offerMedia();
@@ -4568,8 +4576,11 @@ function showMediaButton() {
 /** Opens the panel by itself, once for each address, when the page has a video or something to save on it. */
 function offerMedia() {
   if (!browsing) return;
-  const something = !!result.querySelector('.card:not(.card--failed)') || !!foundBox.querySelector('.found__item--main');
-  const offer = offerFound({ address: pageLookedAt, offeredFor: foundOfferedFor, something, open: panels.open, fits: roomForPanel() });
+  const card = !!result.querySelector('.card:not(.card--failed)');
+  const items = foundBox.querySelectorAll('.found__item');
+  const something = card || !!foundBox.querySelector('.found__item--main');
+  const liveOnly = Boolean(currentLive) && !card && items.length <= 1;
+  const offer = offerFound({ address: pageLookedAt, offeredFor: foundOfferedFor, something, open: panels.open, fits: roomForPanel(), liveOnly });
   foundOfferedFor = offer.offeredFor;
   if (offer.open) openMedia(true, { focus: false });
 }
@@ -4588,6 +4599,168 @@ mediaButton.addEventListener('click', () => panels.toggle('media'));
 // Beside the page it covers nothing, so it stays open until closed: here, by its pill, or by Esc.
 document.getElementById('found-panel-close').addEventListener('click', () => openMedia(false));
 
+// ── Live stream clipping, from the bar ──────────────────────────────────────────────────────
+//
+// When the page is playing a live HLS stream, the browser bar shows a compact Live badge and a one-press pill
+// ("Save the last 2 minutes", or the actual retained window if shorter). Pressing the pill saves immediately;
+// the chevron beside it opens the docked Live clip side sheet with the other clip lengths.
+
+const liveControls = document.getElementById('live-controls');
+const liveSaveNow = document.getElementById('live-save-now');
+const liveSheetToggle = document.getElementById('live-sheet-toggle');
+const livePanel = document.getElementById('live-panel');
+const livePanelStream = document.getElementById('live-panel-stream');
+const livePanelAvail = document.getElementById('live-panel-avail');
+const livePanelPresets = document.getElementById('live-panel-presets');
+const livePanelStatus = document.getElementById('live-panel-status');
+
+/** The active live stream on the current page, or null when no live stream is playing. */
+let currentLive = null;
+/** Whether a live clip save is currently in flight. */
+let liveSaving = false;
+/** Bumped on each on-demand probe so late answers for an old stream are dropped. */
+let liveProbeRun = 0;
+
+function openLive(open, options) {
+  panels.set('live', open, options);
+}
+
+function clearPageLive() {
+  liveProbeRun++;
+  currentLive = null;
+  liveSaving = false;
+  liveControls.hidden = true;
+  livePanelStatus.textContent = '';
+  if (panels.open === 'live') openLive(false);
+}
+
+function syncLivePill() {
+  if (!browsing || !currentLive) {
+    liveControls.hidden = true;
+    return;
+  }
+  liveControls.hidden = false;
+  const label = liveSaving ? 'Saving clip…' : primaryPillLabel(currentLive.availableSecs);
+  liveSaveNow.textContent = label;
+  liveSaveNow.disabled = liveSaving || !currentLive.savable;
+  liveSaveNow.title = currentLive.savable ? label : "Saving live clips needs Chaya's ffmpeg.";
+}
+
+function renderLiveSheet() {
+  if (!currentLive) {
+    livePanelStream.textContent = '';
+    livePanelAvail.textContent = 'No live stream on this page';
+    livePanelPresets.replaceChildren();
+    return;
+  }
+  livePanelStream.textContent = currentLive.title || hostOf(currentLive.url);
+  const avail = Number(currentLive.availableSecs) || 0;
+  livePanelAvail.textContent = '';
+  if (avail > 0) {
+    livePanelAvail.append(document.createTextNode('Live · '), span('num', formatDuration(avail)), document.createTextNode(' available'));
+  } else {
+    livePanelAvail.textContent = 'Live · Checking window…';
+  }
+  const presets = clipPresets(avail);
+  const buttons = presets.map((preset) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pill glass pressable live-preset';
+    if (preset.primary) btn.classList.add('live-preset--primary');
+    btn.disabled = liveSaving || !currentLive.savable || preset.disabled;
+    const labelEl = span('live-preset__label', preset.label);
+    const durEl = span('live-preset__dur num', preset.clock);
+    btn.append(labelEl, durEl);
+    btn.addEventListener('click', () => saveLiveClip(preset.seconds));
+    return btn;
+  });
+  livePanelPresets.replaceChildren(...buttons);
+  if (!currentLive.savable && !liveSaving) {
+    livePanelStatus.textContent = "Saving live clips needs Chaya's ffmpeg.";
+  }
+}
+
+async function probeCurrentLive() {
+  if (!currentLive) return;
+  const url = currentLive.url;
+  const run = ++liveProbeRun;
+  try {
+    const probe = await tauri.core.invoke('probe_live', { url });
+    if (run !== liveProbeRun || !currentLive || currentLive.url !== url) return;
+    if (!probe.isLive) {
+      livePanelStatus.textContent = 'This stream has ended.';
+      currentLive = null;
+      syncLivePill();
+      renderLiveSheet();
+      return;
+    }
+    currentLive = {
+      ...currentLive,
+      availableSecs: probe.availableSecs,
+      segmentCount: probe.segmentCount,
+    };
+    syncLivePill();
+    renderLiveSheet();
+  } catch {
+    // Keep the last known window from the page's own playlist load.
+  }
+}
+
+function drawLive(open) {
+  drawPanel(livePanel, open);
+  liveSheetToggle.setAttribute('aria-expanded', String(open));
+  if (open) {
+    livePanelStatus.textContent = '';
+    renderLiveSheet();
+    probeCurrentLive();
+  }
+  showPageView({ glide: true });
+}
+
+function showPageLive(list) {
+  if (!browsing) return;
+  const next = Array.isArray(list) && list.length > 0 ? list[0] : null;
+  if (!next) {
+    if (currentLive && !liveSaving) clearPageLive();
+    return;
+  }
+  const sameUrl = currentLive && currentLive.url === next.url;
+  const availableSecs = next.availableSecs > 0 ? next.availableSecs : sameUrl ? currentLive.availableSecs : 0;
+  currentLive = { ...next, availableSecs };
+  syncLivePill();
+  if (panels.open === 'live') renderLiveSheet();
+}
+
+async function saveLiveClip(seconds) {
+  if (!currentLive || !currentLive.savable || liveSaving) return;
+  const url = currentLive.url;
+  liveSaving = true;
+  livePanelStatus.textContent = 'Saving clip…';
+  syncLivePill();
+  if (panels.open === 'live') renderLiveSheet();
+  try {
+    const saved = await tauri.core.invoke('save_live_past', { url, seconds });
+    const message = savedClipMessage(saved);
+    livePanelStatus.textContent = message;
+    showNotice(message, 'Show', () => showDownloads(true));
+  } catch (err) {
+    const message = String(err);
+    livePanelStatus.textContent = message;
+    showNotice(message);
+  } finally {
+    liveSaving = false;
+    syncLivePill();
+    if (panels.open === 'live') renderLiveSheet();
+  }
+}
+
+liveSaveNow.addEventListener('click', () => {
+  if (!currentLive) return;
+  saveLiveClip(primaryClipSeconds(currentLive.availableSecs));
+});
+liveSheetToggle.addEventListener('click', () => panels.toggle('live'));
+document.getElementById('live-panel-close').addEventListener('click', () => openLive(false));
+
 // ── The ad blocker ──────────────────────────────────────────────────────────────────────────
 //
 // The shield says how many ads and trackers were blocked on the page; its panel lets the person show a site's ads,
@@ -4602,7 +4775,7 @@ const shieldSite = document.getElementById('shield-site');
 const panelResized = () => {
   if (browsing && openPanel()) showPageView({ glide: true });
 };
-for (const panel of [settingsPanel, shieldPanel, mediaPanel]) new ResizeObserver(panelResized).observe(panel);
+for (const panel of [settingsPanel, shieldPanel, mediaPanel, livePanel]) new ResizeObserver(panelResized).observe(panel);
 /** The ad blocker as last heard, for the panel's buttons. */
 let ads = null;
 

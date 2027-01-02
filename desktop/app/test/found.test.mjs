@@ -49,3 +49,7 @@ test('nothing to save, or no page, offers nothing and remembers nothing', () => 
   assert.deepEqual(offerFound(at({ something: false })), { open: false, offeredFor: '' });
   assert.deepEqual(offerFound(at({ address: '' })), { open: false, offeredFor: '' });
 });
+
+test('a page with only a live stream does not auto-open Found on this page over the browser bar Live pill', () => {
+  assert.deepEqual(offerFound(at({ liveOnly: true })), { open: false, offeredFor: '' });
+});

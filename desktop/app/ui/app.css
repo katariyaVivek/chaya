@@ -1760,6 +1760,86 @@ body.browsing .urlbar__field .kbd { display: none; }
 /* Something new on the page that the person hasn't opened yet: the accent edge, as on the one primary control */
 .page-media--new { border-color: var(--accent-edge); animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both; }
 .page-media[aria-expanded="true"] { background-image: linear-gradient(var(--wash-strong), var(--wash-strong)); }
+
+/* Live stream clipping, from the bar: Live badge, one-press save pill, chevron toggle, and docked Live clip sheet */
+.live-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
+}
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+  min-height: var(--space-4);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--text);
+  font: 600 var(--text-sm) / 1 var(--font-ui);
+  white-space: nowrap;
+}
+.live-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--signal);
+}
+.live-split {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+}
+.live-save {
+  border-color: var(--accent-edge);
+  padding: 0 var(--space-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.live-save:hover:not(:disabled) { box-shadow: var(--accent-glow); }
+.live-save:disabled { opacity: 0.55; cursor: default; }
+.live-chevron {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+}
+.live-chevron[aria-expanded="true"] {
+  border-color: var(--accent-edge);
+  background-image: linear-gradient(var(--wash-strong), var(--wash-strong));
+}
+.live-panel__info { display: grid; gap: var(--space-half); }
+.live-panel__stream {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 var(--text-md) / var(--leading-md) var(--font-ui);
+  color: var(--text);
+}
+.live-panel__meta {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--muted);
+  font: 500 var(--text-sm) / var(--leading-sm) var(--font-ui);
+}
+.live-panel__presets { display: grid; gap: var(--space-1); margin-top: var(--space-1); }
+.live-preset {
+  width: 100%;
+  justify-content: space-between;
+  padding: 0 var(--space-2);
+  font-weight: 500;
+}
+.live-preset--primary { border-color: var(--accent-edge); font-weight: 600; }
+.live-preset--primary:hover:not(:disabled) { box-shadow: var(--accent-glow); }
+.live-preset:disabled { opacity: 0.45; cursor: default; }
+.live-preset__dur { color: var(--muted); font-size: var(--text-sm); }
+.live-panel__status { margin: var(--space-1) 0 0; min-height: var(--leading-sm); color: var(--text); font: 500 var(--text-sm) / var(--leading-sm) var(--font-ui); }
+.live-panel__status:empty { display: none; }
+.live-panel__note { margin: var(--space-1) 0 0; color: var(--muted); font: var(--text-sm) / var(--leading-sm) var(--font-ui); }
 /* Stage's "Found on this page", in the side sheet: the page's own video, looked up, and what its players load */
 .found-panel__body { display: grid; gap: var(--space-2); }
 /* Inside the panel a card is its content: the picture across the top, then its name, its qualities and Save */

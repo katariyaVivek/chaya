@@ -18,25 +18,30 @@
 //! its top document.
 
 use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chaya_core::adblock::{kind, AdBlocker, Shield, Verdict};
 use chaya_core::browse;
+use chaya_core::download::http::Source;
+use chaya_core::download::join::Joiner;
+use chaya_core::download::live::{self, ClipWindow};
+use chaya_core::download::manager::{Kind as DownloadKind, NewDownload, Task};
+use chaya_core::download::names;
+use chaya_core::download::plan::plan;
 use chaya_core::found::{self, Found, FoundKind, Report};
 use chaya_core::links::{self, Platform};
+use chaya_core::lookup::Lookup;
+use chaya_core::media::{Failure, FailureKind, Format, Media};
 use chaya_core::session::{self, CookieFile, SessionCookie};
+use chaya_core::video::Videos;
 use serde::{Deserialize, Serialize};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Url, Webview, WebviewUrl};
-
-use chaya_core::download::manager::{NewDownload, Task};
-use chaya_core::download::plan::plan;
-use chaya_core::lookup::Lookup;
-use chaya_core::media::{Failure, FailureKind, Format, Media};
-use chaya_core::video::Videos;
+use tokio::sync::watch;
 
 use crate::ads::{self, Ads};
 use crate::{Downloads, Lookups};
@@ -91,6 +96,17 @@ struct TabEvent {
     event: PageEvent,
 }
 
+/// A live HLS stream detected on the active tab from playlists the page itself loaded.
+#[derive(Clone, Debug, PartialEq)]
+struct LiveStream {
+    url: String,
+    title: String,
+    referer: String,
+    available_secs: f64,
+    segment_count: usize,
+    media_sequence: u64,
+}
+
 /// One tab: what the app knows about its page.
 struct Tab {
     id: u64,
@@ -101,6 +117,7 @@ struct Tab {
     /// The name its detector keeps its list under, and what was found on it when the window last asked.
     key: String,
     found: Vec<Found>,
+    live: Vec<LiveStream>,
     /// Its own page and count of what was blocked; the rules and the person's choices are the browser's.
     blocker: Arc<AdBlocker>,
     /// Whether its webview exists: a tab kept from the last run has none until it is shown.
@@ -116,6 +133,7 @@ impl Tab {
             loading: false,
             key: format!("__chaya_{}", random_word()),
             found: Vec::new(),
+            live: Vec::new(),
             blocker: Arc::new(blocker.for_another_page()),
             opened: false,
         }
@@ -211,9 +229,12 @@ trait BrowserHost: Sync {
     fn set_window_fullscreen(&self, fullscreen: bool);
     fn downloads_folder(&self) -> PathBuf;
     fn downloads_joins(&self) -> bool;
+    fn joiner(&self) -> Option<Joiner>;
     fn can_join(&self, format: &Format) -> bool;
+    fn session_headers(&self, url: &str) -> Vec<(String, String)>;
     fn add_download(&self, new: NewDownload) -> Task;
     fn add_download_with_setup(&self, new: NewDownload, setup: impl FnOnce(u64)) -> Task;
+    fn add_own_download(&self, path: &Path, title: String, kind: DownloadKind) -> Task;
     fn videos(&self) -> &Videos;
 }
 
@@ -319,8 +340,16 @@ impl BrowserHost for AppHandle {
         self.state::<Downloads>().joins
     }
 
+    fn joiner(&self) -> Option<Joiner> {
+        self.state::<crate::clips::Ffmpeg>().0.clone().map(|ffmpeg| Joiner { ffmpeg })
+    }
+
     fn can_join(&self, format: &Format) -> bool {
         self.state::<Downloads>().can_join(format)
+    }
+
+    fn session_headers(&self, url: &str) -> Vec<(String, String)> {
+        session_headers(self, url)
     }
 
     fn add_download(&self, new: NewDownload) -> Task {
@@ -329,6 +358,11 @@ impl BrowserHost for AppHandle {
 
     fn add_download_with_setup(&self, new: NewDownload, setup: impl FnOnce(u64)) -> Task {
         self.state::<Downloads>().manager.add_with_setup(new, setup)
+    }
+
+    fn add_own_download(&self, path: &Path, title: String, kind: DownloadKind) -> Task {
+        let (task, _) = self.state::<Downloads>().manager.add_own(path, title, kind);
+        task
     }
 
     fn videos(&self) -> &Videos {
@@ -1257,6 +1291,58 @@ pub struct FoundView {
     qualities: bool,
 }
 
+/// Local serde representation of the `live` array emitted by `detector.js` (kept outside `chaya_core::found`).
+#[derive(Default, Deserialize)]
+struct DetectorLiveReport {
+    #[serde(default)]
+    live: Vec<DetectedLive>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DetectedLive {
+    url: String,
+    #[serde(default)]
+    available_secs: f64,
+    #[serde(default)]
+    segment_count: usize,
+    #[serde(default)]
+    media_sequence: u64,
+    #[serde(default)]
+    frame: String,
+}
+
+/// Live HLS stream summary exposed to the window in [`PageMedia`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveView {
+    url: String,
+    title: String,
+    available_secs: f64,
+    segment_count: usize,
+    savable: bool,
+}
+
+/// Result of probing a live HLS playlist on demand (when opening the side sheet).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveProbeView {
+    url: String,
+    is_live: bool,
+    available_secs: f64,
+    segment_count: usize,
+}
+
+/// Result of saving a live HLS past-window clip to Downloads and registering it in the Library.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLiveClipView {
+    task: crate::TaskView,
+    actual_secs: f64,
+    segments_saved: usize,
+    segments_missed: usize,
+}
+
 /// What the page holds, as the window last asked: where it is now (a page that changes its address itself, as
 /// YouTube does, loads nothing new), what its players have loaded so far, the main video first, and how many ads
 /// were blocked on it.
@@ -1264,27 +1350,29 @@ pub struct FoundView {
 pub struct PageMedia {
     url: String,
     items: Vec<FoundView>,
+    live: Vec<LiveView>,
     ads: Shield,
 }
 
 async fn page_media_with(host: &impl BrowserHost) -> Result<PageMedia, String> {
     let id = active_tab(host).ok_or("No page is open.")?;
-    let (key, blocker) = {
+    let (key, blocker, tab_title) = {
         let inner = host.tabs();
         let tab = inner.tabs.iter().find(|t| t.id == id).ok_or("No page is open.")?;
-        (tab.key.clone(), tab.blocker.clone())
+        (tab.key.clone(), tab.blocker.clone(), tab.title.clone())
     };
     // The page's own document runs this; a page whose detector is missing (a page that failed to load) has none.
     let call =
         format!("(function () {{ var read = window['{key}']; return typeof read === 'function' ? read() : ''; }})()");
     let answer = host.ask_page(id, call).await.ok_or("The page didn't respond.")?;
+    let bounded = Some(answer).filter(|text| text.len() <= 2 * 1024 * 1024);
     // The page's word is checked by `found`.
-    let mut report: Report = Some(answer)
-        .filter(|text| text.len() <= 2 * 1024 * 1024)
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut report: Report = bounded.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let mut live_report: DetectorLiveReport =
+        bounded.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
     // An ad the blocker stops is never offered, even where its address was seen.
     blocker.retain_unblocked(&mut report.items, kind::MEDIA, |seen| &seen.url);
+    blocker.retain_unblocked(&mut live_report.live, kind::MEDIA, |seen| &seen.url);
     let page_url = host.page_url(id).unwrap_or_default();
     let list = found::found(&report, &page_url);
     let joins = host.downloads_joins();
@@ -1301,10 +1389,51 @@ async fn page_media_with(host: &impl BrowserHost) -> Result<PageMedia, String> {
             qualities: joins && matches!(f.kind, FoundKind::Stream | FoundKind::Dash),
         })
         .collect();
+    let mut live_streams = Vec::new();
+    for entry in live_report.live {
+        let Ok(parsed) = Url::parse(&entry.url) else { continue };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            continue;
+        }
+        if !entry.available_secs.is_finite() || entry.available_secs <= 0.0 || entry.segment_count == 0 {
+            continue;
+        }
+        let referer = Url::parse(&entry.frame)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|_| entry.frame.clone())
+            .unwrap_or_else(|| page_url.clone());
+        let title = list
+            .iter()
+            .find(|f| f.url == entry.url)
+            .map(|f| f.name.clone())
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| (!tab_title.trim().is_empty()).then(|| tab_title.clone()))
+            .unwrap_or_else(|| parsed.host_str().unwrap_or("Live stream").to_string());
+        live_streams.push(LiveStream {
+            url: entry.url,
+            title,
+            referer,
+            available_secs: entry.available_secs,
+            segment_count: entry.segment_count,
+            media_sequence: entry.media_sequence,
+        });
+    }
+    let live_views = live_streams
+        .iter()
+        .map(|s| LiveView {
+            url: s.url.clone(),
+            title: s.title.clone(),
+            available_secs: s.available_secs,
+            segment_count: s.segment_count,
+            savable: joins,
+        })
+        .collect();
     if let Some(tab) = host.tabs().tabs.iter_mut().find(|t| t.id == id) {
         tab.found = list;
+        tab.live = live_streams;
     }
-    Ok(PageMedia { url: page_url, items: views, ads: blocker.shield() })
+    Ok(PageMedia { url: page_url, items: views, live: live_views, ads: blocker.shield() })
 }
 
 #[tauri::command]
@@ -1418,6 +1547,110 @@ pub fn save_found(url: String, app: AppHandle) -> Result<Vec<crate::TaskView>, S
     save_found_with(&app, url)
 }
 
+/// Finds a live stream (or seen HLS stream) on the active tab so `probe_live` and `save_live_past` never touch
+/// URLs the active tab did not load.
+fn active_live_stream(host: &impl BrowserHost, url: &str) -> Option<LiveStream> {
+    let inner = host.tabs();
+    let id = inner.active?;
+    let tab = inner.tabs.iter().find(|t| t.id == id)?;
+    if let Some(live) = tab.live.iter().find(|s| s.url == url) {
+        return Some(live.clone());
+    }
+    tab.found.iter().find(|f| f.url == url && f.kind == FoundKind::Stream).map(|f| LiveStream {
+        url: f.url.clone(),
+        title: f.name.clone(),
+        referer: f.referer.clone(),
+        available_secs: 0.0,
+        segment_count: 0,
+        media_sequence: 0,
+    })
+}
+
+fn live_source_for(host: &impl BrowserHost, stream: &LiveStream) -> Source {
+    let mut headers: BTreeMap<String, String> = host.session_headers(&stream.url).into_iter().collect();
+    if !stream.referer.is_empty() {
+        headers.entry("Referer".to_string()).or_insert_with(|| stream.referer.clone());
+    }
+    Source { url: stream.url.clone(), headers, stream: true, ..Source::default() }
+}
+
+fn format_clip_label(seconds: f64) -> String {
+    let secs = seconds.round().max(1.0) as u64;
+    if secs < 60 {
+        format!("Live {secs}s")
+    } else if secs.is_multiple_of(60) {
+        format!("Live {}m", secs / 60)
+    } else {
+        format!("Live {}m {}s", secs / 60, secs % 60)
+    }
+}
+
+async fn probe_live_with(host: &impl BrowserHost, url: String) -> Result<LiveProbeView, String> {
+    let stream = active_live_stream(host, &url).ok_or("This stream is no longer on the page.")?;
+    let source = live_source_for(host, &stream);
+    let (_tx, stop) = watch::channel(false);
+    let probed = live::probe_source(&source, &stop).await.map_err(|e| e.message())?;
+    if let Some(id) = active_tab(host) {
+        if let Some(tab) = host.tabs().tabs.iter_mut().find(|t| t.id == id) {
+            if let Some(entry) = tab.live.iter_mut().find(|s| s.url == url) {
+                entry.available_secs = probed.available_secs;
+                entry.segment_count = probed.segment_count;
+                entry.media_sequence = probed.media_sequence;
+            }
+        }
+    }
+    Ok(LiveProbeView {
+        url: stream.url,
+        is_live: probed.is_live,
+        available_secs: probed.available_secs,
+        segment_count: probed.segment_count,
+    })
+}
+
+/// Probes a live HLS stream seen on the active tab for its exact available past seconds.
+#[tauri::command]
+pub async fn probe_live(url: String, app: AppHandle) -> Result<LiveProbeView, String> {
+    probe_live_with(&app, url).await
+}
+
+async fn save_live_past_with(
+    host: &impl BrowserHost,
+    url: String,
+    seconds: Option<f64>,
+) -> Result<SavedLiveClipView, String> {
+    let stream = active_live_stream(host, &url).ok_or("This stream is no longer on the page.")?;
+    let joiner = host.joiner().ok_or("Saving live clips needs Chaya's ffmpeg.")?;
+    let source = live_source_for(host, &stream);
+    let window = match seconds {
+        Some(s) if s.is_finite() && s > 0.0 => ClipWindow::Seconds(s),
+        _ => ClipWindow::AllAvailable,
+    };
+    let folder = host.downloads_folder();
+    let label = match window {
+        ClipWindow::Seconds(s) => format_clip_label(s),
+        ClipWindow::AllAvailable => "Live clip".to_string(),
+    };
+    let file_name = names::file_name(&stream.title, Some(&label), "mp4");
+    let out_path = names::unique_path(&folder, &file_name, &HashSet::new());
+    let (_tx, stop) = watch::channel(false);
+    let saved = live::save_past_source(&source, window, &out_path, &joiner, &stop).await.map_err(|e| e.message())?;
+    let clip_title = format!("{} ({})", stream.title, format_clip_label(saved.actual_secs));
+    let task = host.add_own_download(&saved.path, clip_title, DownloadKind::Video);
+    Ok(SavedLiveClipView {
+        task: crate::TaskView::from(&task),
+        actual_secs: saved.actual_secs,
+        segments_saved: saved.segments_saved,
+        segments_missed: saved.segments_missed,
+    })
+}
+
+/// Saves the trailing `seconds` (or all available past video when `None`) of a live HLS stream on the active tab
+/// as a playable MP4 in Downloads and registers it in the Library.
+#[tauri::command]
+pub async fn save_live_past(url: String, seconds: Option<f64>, app: AppHandle) -> Result<SavedLiveClipView, String> {
+    save_live_past_with(&app, url, seconds).await
+}
+
 /// Puts `page` at `bounds` in one step: its place and size set apart, the page stood for a moment at its new place
 /// with its old size, which showed while it followed a moving edge (a panel opening, the sidebar narrowing).
 fn place(page: &Webview, bounds: Bounds) {
@@ -1485,7 +1718,7 @@ mod tests {
     use chaya_core::adblock::settings::Settings;
     use chaya_core::adblock::{public_suffix_site, Builder as AdBuilder};
     use chaya_core::chapters::Chapter;
-    use chaya_core::download::manager::{Kind as DownloadKind, State as DownloadState};
+    use chaya_core::download::manager::State as DownloadState;
 
     struct TestDir(PathBuf);
 
@@ -1533,6 +1766,9 @@ mod tests {
         window_is_fullscreen: Mutex<Option<bool>>,
         downloads_folder: PathBuf,
         downloads_joins: Mutex<bool>,
+        joiner: Mutex<Option<Joiner>>,
+        session_headers: Mutex<Vec<(String, String)>>,
+        own_downloads: Mutex<Vec<(PathBuf, String, DownloadKind)>>,
         videos: Videos,
         next_task_id: AtomicU64,
         webview_calls: Mutex<Vec<WebviewCall>>,
@@ -1571,6 +1807,9 @@ mod tests {
                 window_is_fullscreen: Mutex::new(Some(false)),
                 downloads_folder,
                 downloads_joins: Mutex::new(true),
+                joiner: Mutex::new(None),
+                session_headers: Mutex::new(Vec::new()),
+                own_downloads: Mutex::new(Vec::new()),
                 videos: Videos::in_folder(dir.0.join("videos")),
                 next_task_id: AtomicU64::new(1),
                 webview_calls: Mutex::new(Vec::new()),
@@ -1751,8 +1990,16 @@ mod tests {
             *crate::lock(&self.downloads_joins)
         }
 
+        fn joiner(&self) -> Option<Joiner> {
+            crate::lock(&self.joiner).clone()
+        }
+
         fn can_join(&self, _: &Format) -> bool {
             *crate::lock(&self.downloads_joins)
+        }
+
+        fn session_headers(&self, _: &str) -> Vec<(String, String)> {
+            crate::lock(&self.session_headers).clone()
         }
 
         fn add_download(&self, new: NewDownload) -> Task {
@@ -1766,6 +2013,35 @@ mod tests {
             setup(task.id);
             crate::lock(&self.queued_downloads).push(new);
             task
+        }
+
+        fn add_own_download(&self, path: &Path, title: String, kind: DownloadKind) -> Task {
+            let id = self.next_task_id.fetch_add(1, Ordering::Relaxed);
+            let size = std::fs::metadata(path).map_or(0, |m| m.len());
+            crate::lock(&self.own_downloads).push((path.to_path_buf(), title.clone(), kind));
+            Task {
+                id,
+                title,
+                page_url: String::new(),
+                lookup_from: None,
+                choice: "Video".into(),
+                kind,
+                path: path.to_path_buf(),
+                source: Source::default(),
+                thumbnail: None,
+                group: None,
+                state: DownloadState::Completed,
+                done: size,
+                total: Some(size),
+                added: 0,
+                ended: Some(0),
+                sound: None,
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+                deferred: None,
+            }
         }
 
         fn videos(&self) -> &Videos {
@@ -2542,5 +2818,60 @@ mod tests {
 
         assert_eq!(save_found_with(&host, dash_url), Err("Chaya can't save this yet.".into()));
         let _ = t2;
+    }
+
+    #[test]
+    fn page_media_exposes_live_streams_and_filters_ad_blocked_live_urls() {
+        let dir = TestDir::new("page-media-live");
+        let blocker = test_blocker(&dir, &["||ads-network.test^"]);
+        let host = FakeBrowserHost::with_blocker(&dir, blocker);
+        let tab = new_tab_at(&host, Url::parse("https://live.example.com/coast").unwrap()).unwrap();
+        {
+            let mut inner = host.tabs();
+            let t = inner.tabs.iter_mut().find(|t| t.id == tab).unwrap();
+            t.title = "Coastal Weather Cam".into();
+            t.blocker.begin_page("https://live.example.com/coast");
+        }
+        *crate::lock(&host.ask_answer) = Some(
+            serde_json::json!({
+                "items": [
+                    { "url": "https://cdn.example.com/live.m3u8", "how": "fetch", "kind": "hls", "type": "application/vnd.apple.mpegurl", "frame": "" }
+                ],
+                "live": [
+                    { "url": "https://cdn.example.com/live.m3u8", "availableSecs": 192.0, "segmentCount": 32, "mediaSequence": 40, "frame": "" },
+                    { "url": "https://ads-network.test/ad.m3u8", "availableSecs": 30.0, "segmentCount": 5, "mediaSequence": 1, "frame": "" }
+                ],
+                "meta": { "title": "Coastal Weather Cam", "ogTitle": "", "siteName": "", "heading": "", "players": [] }
+            })
+            .to_string(),
+        );
+
+        let media = tauri::async_runtime::block_on(page_media_with(&host)).unwrap();
+        assert_eq!(media.live.len(), 1, "ad-blocked live playlist must be stripped");
+        assert_eq!(media.live[0].url, "https://cdn.example.com/live.m3u8");
+        assert_eq!(media.live[0].available_secs, 192.0);
+        assert_eq!(media.live[0].segment_count, 32);
+        assert!(media.live[0].savable);
+    }
+
+    #[test]
+    fn save_live_past_and_probe_live_reject_unseen_urls() {
+        let dir = TestDir::new("live-unseen");
+        let host = FakeBrowserHost::new(&dir);
+        let _tab = new_tab_at(&host, Url::parse("https://live.example.com/coast").unwrap()).unwrap();
+
+        let probe_err =
+            tauri::async_runtime::block_on(probe_live_with(&host, "https://evil.example/other.m3u8".into()))
+                .unwrap_err();
+        assert!(probe_err.contains("no longer on the page"), "got: {probe_err}");
+
+        let save_err = tauri::async_runtime::block_on(save_live_past_with(
+            &host,
+            "https://evil.example/other.m3u8".into(),
+            Some(30.0),
+        ))
+        .err()
+        .expect("unseen URL must fail");
+        assert!(save_err.contains("no longer on the page"), "got: {save_err}");
     }
 }

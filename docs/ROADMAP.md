@@ -138,6 +138,11 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
   English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
   (speed, battery), and on Windows.
+- **Live HLS past-window clipping, on Windows.** Done: when a browsed page plays a live HLS stream, the browser bar
+  shows a *Live* badge and a one-press pill (*Save the last 2 minutes*, or the stream's actual retained window when
+  shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live
+  clip* side sheet for *Last 30 seconds*, *Last 2 minutes*, and *All available*. Segments are fetched oldest-first
+  so fast-moving sliding windows drop as little as possible, and any already-evicted segments are skipped honestly.
 
 ## Next
 

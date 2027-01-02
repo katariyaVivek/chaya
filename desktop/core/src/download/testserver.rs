@@ -441,3 +441,214 @@ mod tests {
         );
     }
 }
+
+/// One segment in a [`LiveHlsServer`] sliding window.
+#[derive(Clone, Debug)]
+pub struct LiveSegment {
+    pub sequence: u64,
+    pub duration_secs: f64,
+    pub program_date_time: Option<String>,
+    pub data: Vec<u8>,
+}
+
+/// Mutable state of a sliding-window live HLS server, controlled deterministically by tests (no sleeps).
+#[derive(Clone, Default)]
+pub struct LiveWindow {
+    inner: Arc<Mutex<LiveWindowInner>>,
+}
+
+type LiveRequestHook = Arc<dyn Fn(&str, &LiveWindow) + Send + Sync>;
+
+struct LiveWindowInner {
+    max_segments: usize,
+    segments: std::collections::VecDeque<LiveSegment>,
+    endlist: bool,
+    map: Option<(String, Vec<u8>)>,
+    key: Option<(String, Vec<u8>, Option<String>)>,
+    drm_key_line: Option<String>,
+    on_request: Option<LiveRequestHook>,
+}
+
+impl Default for LiveWindowInner {
+    fn default() -> Self {
+        Self {
+            max_segments: 8,
+            segments: std::collections::VecDeque::new(),
+            endlist: false,
+            map: None,
+            key: None,
+            drm_key_line: None,
+            on_request: None,
+        }
+    }
+}
+
+impl LiveWindow {
+    pub fn new(max_segments: usize) -> Self {
+        Self { inner: Arc::new(Mutex::new(LiveWindowInner { max_segments, ..LiveWindowInner::default() })) }
+    }
+
+    /// Appends a segment and evicts the oldest segments once the window exceeds `max_segments`.
+    pub fn push(&self, segment: LiveSegment) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.segments.push_back(segment);
+        while inner.segments.len() > inner.max_segments {
+            inner.segments.pop_front();
+        }
+    }
+
+    /// Evicts the oldest segment from the sliding window immediately (simulating a segment rolling off).
+    pub fn drop_oldest(&self) -> Option<LiveSegment> {
+        self.inner.lock().unwrap().segments.pop_front()
+    }
+
+    pub fn set_endlist(&self, endlist: bool) {
+        self.inner.lock().unwrap().endlist = endlist;
+    }
+
+    pub fn set_map(&self, path: impl Into<String>, data: Vec<u8>) {
+        self.inner.lock().unwrap().map = Some((path.into(), data));
+    }
+
+    pub fn set_aes_key(&self, path: impl Into<String>, key: Vec<u8>, iv_hex: Option<String>) {
+        self.inner.lock().unwrap().key = Some((path.into(), key, iv_hex));
+    }
+
+    pub fn set_drm_key_line(&self, line: impl Into<String>) {
+        self.inner.lock().unwrap().drm_key_line = Some(line.into());
+    }
+
+    pub fn on_request(&self, hook: impl Fn(&str, &LiveWindow) + Send + Sync + 'static) {
+        self.inner.lock().unwrap().on_request = Some(Arc::new(hook));
+    }
+
+    fn render_playlist(&self) -> String {
+        let inner = self.inner.lock().unwrap();
+        let seq = inner.segments.front().map_or(0, |s| s.sequence);
+        let target = inner.segments.iter().map(|s| s.duration_secs.ceil() as u64).max().unwrap_or(4);
+        let mut out =
+            format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:{seq}\n");
+        if let Some(ref drm) = inner.drm_key_line {
+            out.push_str(drm);
+            out.push('\n');
+        } else if let Some((ref path, _, ref iv)) = inner.key {
+            if let Some(iv) = iv {
+                out.push_str(&format!("#EXT-X-KEY:METHOD=AES-128,URI=\"{path}\",IV={iv}\n"));
+            } else {
+                out.push_str(&format!("#EXT-X-KEY:METHOD=AES-128,URI=\"{path}\"\n"));
+            }
+        }
+        if let Some((ref path, _)) = inner.map {
+            out.push_str(&format!("#EXT-X-MAP:URI=\"{path}\"\n"));
+        }
+        for seg in &inner.segments {
+            if let Some(ref pdt) = seg.program_date_time {
+                out.push_str(&format!("#EXT-X-PROGRAM-DATE-TIME:{pdt}\n"));
+            }
+            out.push_str(&format!("#EXTINF:{:.3},\n/seg_{}.ts\n", seg.duration_secs, seg.sequence));
+        }
+        if inner.endlist {
+            out.push_str("#EXT-X-ENDLIST\n");
+        }
+        out
+    }
+
+    fn resolve_path(&self, path: &str) -> Option<(&'static str, Vec<u8>)> {
+        let inner = self.inner.lock().unwrap();
+        if path == "/live.m3u8" {
+            drop(inner);
+            return Some(("application/vnd.apple.mpegurl", self.render_playlist().into_bytes()));
+        }
+        if let Some((ref map_path, ref data)) = inner.map {
+            if path == map_path.to_lowercase() {
+                return Some(("video/mp4", data.clone()));
+            }
+        }
+        if let Some((ref key_path, ref data, _)) = inner.key {
+            if path == key_path.to_lowercase() {
+                return Some(("application/octet-stream", data.clone()));
+            }
+        }
+        if let Some(rest) = path.strip_prefix("/seg_").and_then(|s| s.strip_suffix(".ts")) {
+            if let Ok(seq) = rest.parse::<u64>() {
+                if let Some(seg) = inner.segments.iter().find(|s| s.sequence == seq) {
+                    return Some(("video/mp2t", seg.data.clone()));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// A local HTTP server serving a dynamic sliding-window live HLS stream at `/live.m3u8`.
+pub struct LiveHlsServer {
+    port: u16,
+    window: LiveWindow,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl LiveHlsServer {
+    pub fn start(window: LiveWindow) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let win = window.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let (seen, win) = (seen.clone(), win.clone());
+                thread::spawn(move || {
+                    let Ok(cloned) = stream.try_clone() else { return };
+                    let mut reader = BufReader::new(cloned);
+                    let mut head = String::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        head.push_str(&line);
+                    }
+                    let head = head.to_lowercase();
+                    seen.lock().unwrap().push(head.clone());
+                    let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let hook = win.inner.lock().unwrap().on_request.clone();
+                    if let Some(hook) = hook {
+                        hook(&path, &win);
+                    }
+                    match win.resolve_path(&path) {
+                        Some((ct, body)) => {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: {ct}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(&body);
+                        }
+                        None => {
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            );
+                        }
+                    }
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        Self { port, window, requests }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    pub fn window(&self) -> &LiveWindow {
+        &self.window
+    }
+
+    pub fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}

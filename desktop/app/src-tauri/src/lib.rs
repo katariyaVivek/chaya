@@ -1174,6 +1174,8 @@ pub fn run() {
             browser::save_found,
             browser::look_up_found,
             browser::download_found,
+            browser::probe_live,
+            browser::save_live_past,
             ads::ad_blocking,
             ads::block_ads,
             ads::allow_ads_on,

@@ -20,10 +20,14 @@
 
   var found = [];
   var foundUrls = {};
+  // Live HLS media playlists seen on this page, keyed by URL (without hash), updated on every refresh.
+  var liveStreams = {};
+  var liveTick = 0;
   // Once a player has loaded a stream's playlist, the video it fetches is that stream's pieces.
   var sawManifest = false;
   // What this frame told the page, told again when the page asks: it may not have been listening yet.
   var told = [];
+  var toldLive = [];
 
   function absolute(u) {
     try { return new URL(u, location.href).href; } catch (e) { return null; }
@@ -67,6 +71,96 @@
       if (!/\.(jpe?g|png|webp|gif|avif)([?#]|$)/i.test(uris[i])) return false;
     }
     return true;
+  }
+
+  // Inspects a complete HLS playlist body to determine whether it is a live media playlist and how many seconds
+  // of past video it currently holds. Master playlists return null; VOD or ended playlists return { live: false }.
+  function analyzeLivePlaylist(text) {
+    if (typeof text !== 'string' || !text) return null;
+    var lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+    if (!lines.length || lines[0].indexOf('#EXTM3U') !== 0) return null;
+    var hasStreamInf = false;
+    var hasEndlist = false;
+    var isVod = false;
+    var mediaSequence = 0;
+    var pendingDuration = null;
+    var availableSecs = 0;
+    var segmentCount = 0;
+    for (var i = 1; i < lines.length; i++) {
+      var line = lines[i];
+      if (line.charAt(0) === '#') {
+        if (line.indexOf('#EXT-X-STREAM-INF:') === 0) hasStreamInf = true;
+        else if (line === '#EXT-X-ENDLIST' || line.indexOf('#EXT-X-ENDLIST:') === 0) hasEndlist = true;
+        else if (line.indexOf('#EXT-X-PLAYLIST-TYPE:') === 0) {
+          if (line.slice('#EXT-X-PLAYLIST-TYPE:'.length).trim().toUpperCase() === 'VOD') isVod = true;
+        } else if (line.indexOf('#EXT-X-MEDIA-SEQUENCE:') === 0) {
+          var seq = parseInt(line.slice('#EXT-X-MEDIA-SEQUENCE:'.length).trim(), 10);
+          if (isFinite(seq) && seq >= 0) mediaSequence = seq;
+        } else if (line.indexOf('#EXTINF:') === 0) {
+          var rawDur = line.slice('#EXTINF:'.length).split(',')[0].trim();
+          var dur = parseFloat(rawDur);
+          if (isFinite(dur) && dur >= 0) pendingDuration = dur;
+        }
+      } else if (pendingDuration !== null) {
+        availableSecs += pendingDuration;
+        segmentCount += 1;
+        pendingDuration = null;
+      }
+    }
+    if (hasStreamInf || segmentCount === 0) return null;
+    if (hasEndlist || isVod) return { live: false };
+    if (!(availableSecs > 0)) return null;
+    return { live: true, availableSecs: availableSecs, segmentCount: segmentCount, mediaSequence: mediaSequence };
+  }
+
+  function keepLive(info) {
+    if (!info || typeof info.url !== 'string' || !isHttp(info.url)) return;
+    var url = info.url.split('#')[0];
+    if (!info.live) {
+      delete liveStreams[url];
+      return;
+    }
+    var avail = Number(info.availableSecs);
+    var count = Number(info.segmentCount);
+    var seq = Number(info.mediaSequence);
+    if (!isFinite(avail) || avail <= 0 || !isFinite(count) || count <= 0) return;
+    liveStreams[url] = {
+      url: url,
+      availableSecs: avail,
+      segmentCount: Math.floor(count),
+      mediaSequence: isFinite(seq) && seq >= 0 ? Math.floor(seq) : 0,
+      frame: typeof info.frame === 'string' && isHttp(info.frame) ? info.frame : '',
+      tick: ++liveTick
+    };
+  }
+
+  function tellLive(info) {
+    try { window.top.postMessage({ chaya: NONCE, live: info }, '*'); } catch (e) {}
+  }
+
+  function notePlaylist(rawUrl, text) {
+    var url = absolute(rawUrl);
+    if (!isHttp(url) || typeof text !== 'string') return;
+    var analysis = analyzeLivePlaylist(text);
+    if (!analysis) return;
+    var info = {
+      url: url.split('#')[0],
+      live: analysis.live,
+      availableSecs: analysis.availableSecs || 0,
+      segmentCount: analysis.segmentCount || 0,
+      mediaSequence: analysis.mediaSequence || 0,
+      frame: isTop ? '' : location.href.split('#')[0]
+    };
+    if (isTop) {
+      keepLive(info);
+    } else {
+      var replaced = false;
+      for (var i = 0; i < toldLive.length; i++) {
+        if (toldLive[i].url === info.url) { toldLive[i] = info; replaced = true; break; }
+      }
+      if (!replaced && toldLive.length < MAX_ITEMS) toldLive.push(info);
+      tellLive(info);
+    }
   }
 
   function kindOfBody(text) {
@@ -274,8 +368,22 @@
       try { if (frame && new URL(frame).origin !== event.origin) frame = ''; } catch (e) { frame = ''; }
       keep({ url: it.url, how: String(it.how || '').slice(0, 20), kind: String(it.kind || '').slice(0, 10),
         type: String(it.type || '').slice(0, 100), frame: frame });
+    } else if (isTop && d.live && event.source !== window) {
+      var lv = d.live;
+      if (typeof lv.url !== 'string' || lv.url.length > 4096 || !isHttp(lv.url)) return;
+      var lframe = typeof lv.frame === 'string' && isHttp(lv.frame) ? lv.frame : '';
+      try { if (lframe && new URL(lframe).origin !== event.origin) lframe = ''; } catch (e) { lframe = ''; }
+      keepLive({
+        url: lv.url,
+        live: !!lv.live,
+        availableSecs: lv.availableSecs,
+        segmentCount: lv.segmentCount,
+        mediaSequence: lv.mediaSequence,
+        frame: lframe
+      });
     } else if (!isTop && d.ask && event.source === window.parent) {
       for (var i = 0; i < told.length; i++) tell(told[i]);
+      for (var j = 0; j < toldLive.length; j++) tellLive(toldLive[j]);
       askFrames();
     }
   });
@@ -489,7 +597,10 @@
   function reportPlaylist(url, how, type, textPromise) {
     sawManifest = true;
     textPromise.then(function (text) {
-      if (!isImagePlaylist(text)) report(url, how, 'hls', type);
+      if (!isImagePlaylist(text)) {
+        report(url, how, 'hls', type);
+        notePlaylist(url, text);
+      }
     }, function () { report(url, how, 'hls', type); });
   }
 
@@ -516,6 +627,7 @@
                 if (!sniffed) return;
                 if (sniffed.kind === 'hls' && sniffed.text !== null && isImagePlaylist(sniffed.text)) return;
                 report(url, 'fetch', sniffed.kind, '');
+                if (sniffed.kind === 'hls' && sniffed.text !== null) notePlaylist(url, sniffed.text);
               }, function () {});
             }
           } catch (e) {}
@@ -553,6 +665,7 @@
             }
             if (kind === 'hls' && readable && isImagePlaylist(xhr.responseText)) return;
             if (kind) report(url, 'xhr', kind, type);
+            if (kind === 'hls' && readable) notePlaylist(url, xhr.responseText);
           } catch (e) {}
         };
         xhr.addEventListener('loadend', onLoadEnd);
@@ -612,8 +725,20 @@
           }
         }
         players = connected;
+        var liveList = Object.keys(liveStreams).map(function (k) { return liveStreams[k]; });
+        liveList.sort(function (a, b) { return b.tick - a.tick; });
+        var liveOut = liveList.map(function (l) {
+          return {
+            url: l.url,
+            availableSecs: l.availableSecs,
+            segmentCount: l.segmentCount,
+            mediaSequence: l.mediaSequence,
+            frame: l.frame
+          };
+        });
         return stringify({
           items: found,
+          live: liveOut,
           meta: {
             title: clip(document.title, 300),
             ogTitle: clip(metaContent('meta[property="og:title"]'), 300),
