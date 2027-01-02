@@ -41,10 +41,10 @@ index edb900f..6a9fb1d 100644
          if (state->ith == 0 && cplan->abort_callback &&
                  cplan->abort_callback(cplan->abort_callback_data)) {
 diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
-index e0a42ca..eb31069 100644
+index 6af698b..31fb9db 100644
 --- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
 +++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
-@@ -75,6 +75,12 @@
+@@ -76,6 +76,12 @@
  
  #define MM256_SET_M128I(a, b) _mm256_insertf128_si256(_mm256_castsi128_si256(b), (a), 1)
  
@@ -57,7 +57,7 @@ index e0a42ca..eb31069 100644
  namespace {
  
  inline float unhalf(ggml_fp16_t d) {
-@@ -721,6 +727,7 @@ class tinyBLAS {
+@@ -722,6 +728,7 @@ class tinyBLAS {
          while (job < nb_job) {
              const int64_t ii = (job % ytiles) * RM * BM;
              const int64_t jb =  job / ytiles;
@@ -65,7 +65,7 @@ index e0a42ca..eb31069 100644
              const int64_t jr0 = BLOC_POS(jb  , jj_BN, SIZE_BN);
              const int64_t jrN = BLOC_POS(jb+1, jj_BN, SIZE_BN);
  
-@@ -741,6 +748,7 @@ class tinyBLAS {
+@@ -742,6 +749,7 @@ class tinyBLAS {
                  GGML_ASSERT(jj == jj2);
              }
  

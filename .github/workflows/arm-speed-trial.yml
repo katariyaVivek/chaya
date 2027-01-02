@@ -1,4 +1,4 @@
-name: ARM speed trial (temporary)
+name: ARM speed trial 2 (temporary)
 on:
   push:
     branches: [claude/bold-goodall-kx60rn]
@@ -12,6 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build
+        shell: bash
         run: |
           lscpu | head -20; sudo apt-get update -q >/dev/null; sudo apt-get install -y -q ninja-build clang ffmpeg >/dev/null
           git clone -q https://github.com/handy-computer/transcribe.cpp tc

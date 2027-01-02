@@ -1,12 +1,22 @@
 # What listens for Chaya's "Make subtitles", on the phone's processor only: transcribe.cpp, which runs Cohere Transcribe
-# and Parakeet, at the version Chaya for Windows uses (desktop/engine/build_listen.sh), fetched by its commit and built
-# unmodified, with a small bridge (chaya_transcribe.c); and TinyASR (tinyasr.cmake).
+# and Parakeet, at the version Chaya for Windows uses (desktop/engine/build_listen.sh), fetched by its commit, with
+# one patch (patches/) and a small bridge (chaya_transcribe.c); and TinyASR (tinyasr.cmake).
 cmake_minimum_required(VERSION 3.22.1)
 project(chaya_speech C CXX)
+
+# The patch makes the models about twice as fast on ARM: a matrix is laid out for ggml's ARM matrix code as it is read,
+# which transcribe.cpp doesn't ask for, and attention over a length that isn't a multiple of four uses the quick code too.
+# The sources' folder is named after the patch, so a changed patch is applied to fresh sources.
+set(TRANSCRIBE_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/patches/transcribe-fast-weights.patch)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TRANSCRIBE_PATCH})
+file(SHA256 ${TRANSCRIBE_PATCH} PATCH_SUM)
+string(SUBSTRING ${PATCH_SUM} 0 8 PATCH_SUM)
 
 include(FetchContent)
 FetchContent_Declare(
     transcribe
+    SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/transcribe-${PATCH_SUM}
+    PATCH_COMMAND git apply --whitespace=nowarn ${TRANSCRIBE_PATCH}
     GIT_REPOSITORY https://github.com/handy-computer/transcribe.cpp
     # v0.6.0
     GIT_TAG fcdf11ce393741db1bf7a84c9d3b6d74c6684866

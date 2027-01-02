@@ -1,8 +1,16 @@
 diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
-index 36b8005..e0a42ca 100644
+index 36b8005..6af698b 100644
 --- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
 +++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
-@@ -572,7 +572,7 @@ class tinyBLAS {
+@@ -54,6 +54,7 @@
+ #include "ggml-quants.h"
+ #include "simd-mappings.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <type_traits>
+ 
+@@ -572,7 +573,7 @@ class tinyBLAS {
      }
  
      bool matmul(int64_t m, int64_t n) {
@@ -11,7 +19,7 @@ index 36b8005..e0a42ca 100644
          if (k % KN != 0)
              return false;
  #endif
-@@ -670,6 +670,26 @@ class tinyBLAS {
+@@ -670,6 +671,26 @@ class tinyBLAS {
                  }
              }
          }
