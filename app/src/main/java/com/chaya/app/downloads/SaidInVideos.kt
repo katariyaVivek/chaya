@@ -5,15 +5,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.supercut.SupercutToOpen
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.player.clockOf
@@ -94,7 +100,12 @@ fun SaidRow(results: LineSearch.Results, onClick: () -> Unit, modifier: Modifier
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onDismiss: () -> Unit) {
+fun SaidSheet(
+    results: LineSearch.Results,
+    onPlay: (LineSearch.Hit) -> Unit,
+    onDismiss: () -> Unit,
+    onPlayAll: (() -> Unit)? = null,
+) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val videos = results.hits.groupBy { it.id }.values.toList()
     val largeText = isLargeText()
@@ -115,6 +126,34 @@ fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onD
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = PageMargin, end = PageMargin, bottom = 4.dp),
             )
+        }
+        if (results.hits.isNotEmpty()) {
+            Button(
+                onClick = {
+                    if (onPlayAll != null) {
+                        onPlayAll()
+                    } else {
+                        SupercutToOpen.open(results)
+                        onDismiss()
+                    }
+                },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PageMargin, vertical = 8.dp)
+                    .defaultMinSize(minHeight = MinTouchTarget),
+            ) {
+                Icon(ChayaIcons.Play, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Play all ${results.hits.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding(),

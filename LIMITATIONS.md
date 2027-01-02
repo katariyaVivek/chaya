@@ -110,6 +110,11 @@ These are deliberate scope decisions, not open bugs.
   with no click is still stopped. A frame's own navigations are not judged on Windows, only the page's and the new
   windows any frame opens; what a frame loads is still blocked by the lists.
 
+- **Play all supercut reel from Library subtitle search** (the phone): tapping *Play all N* in the *Said in videos*
+  sheet plays every kept match back to back in one full-screen Media3 `ExoPlayer` clipped playlist, interleaved across
+  videos and trimmed to saved word timestamps (with 200 ms padding) or subtitle line bounds. Exporting the reel as an
+  MP4 supercut is not supported yet.
+
 ## What Chaya does not do
 
 - **Vouching for the files it finds.** *Find files* lists what strangers' servers offer under a name. Chaya checks that
