@@ -9,14 +9,13 @@
   open the project in Android Studio, which generates it.
 - Python 3.13 on the `PATH`. Chaquopy uses it at build time to install yt-dlp into the app.
 - The Android NDK and CMake 3.22.1 (`sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"`; GitHub's runners have them, and
-  the Android Gradle plugin fetches what is missing), and `git`: the build fetches whisper.cpp at the commit
+  the Android Gradle plugin fetches what is missing), and `git`: the build fetches transcribe.cpp at the commit
   `app/src/main/cpp/CMakeLists.txt` pins, for *Make subtitles*. The first build compiles it (a few minutes).
 - Rust (1.85 or newer) with its Android targets (`rustup target add aarch64-linux-android x86_64-linux-android`), for
   TinyASR: the build fetches its source at the commit `app/src/main/cpp/tinyasr.cmake` pins, and stops with that
   command when a target is missing. Only an APK needs it; the unit tests and Lint don't.
-- Access to huggingface.co at build time: `fetchSherpaOnnx` fetches sherpa-onnx's prebuilt Android libraries (36 MB,
-  pinned by SHA-256) once into Gradle's home, for Parakeet. And to registry.npmjs.org: `fetchPyodide` fetches the Python
-  that search plugins run in the same way.
+- Access to registry.npmjs.org at build time: `fetchPyodide` fetches the Python that search plugins run in, pinned by
+  SHA-256, once into Gradle's home.
 
 Library versions are in `gradle/libs.versions.toml`.
 

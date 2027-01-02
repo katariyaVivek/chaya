@@ -163,8 +163,8 @@ Chaya talks only to the sites involved in what you do:
   file. Chaya downloads and installs nothing by itself: when a newer version is out, Settings shows
   a row that opens its release page in your browser if you tap it.
 - for *Make subtitles*, the first time a model is used, huggingface.co (and the server it sends the file from), to
-  fetch whisper.cpp's Tiny or Base model, NVIDIA's Parakeet model (as sherpa-onnx's author publishes it), or
-  TinyASR's model for the language you chose, which is then kept in the app's files. The request carries nothing
+  fetch the Cohere Transcribe Nano or Parakeet Ultra model (as transcribe.cpp's author publishes them), or TinyASR's
+  model for the language you chose, which is then kept in the app's files. The request carries nothing
   about you or the video; for TinyASR, the name of the file says which few languages it is for. With the phone's own models, the video's sound is listened to on the phone and never sent
   anywhere.
 - for *Make subtitles* with Groq, OpenAI or Gemini, only when you choose that service on the card (it is never the
@@ -233,9 +233,9 @@ Chaya for Windows keeps the same promises, with these differences:
   the video's language from the address yt-dlp found for them (the site's own server), with the same headers as
   the video, and saves them next to the video as an SRT file. Nothing else is sent.
 - **Subtitles made on your PC.** When you ask Chaya to make subtitles for a video (or turn that on for every
-  download), it listens to the video's sound on your PC with whisper.cpp; the sound and what was said never leave
+  download), it listens to the video's sound on your PC with the speech model you picked; the sound and what was said never leave
   your PC. The first time, Chaya fetches the speech model you picked from Hugging Face (huggingface.co, where
-  whisper.cpp's models are published), sending nothing about you beyond what any web request carries (your IP
+  the models are published), sending nothing about you beyond what any web request carries (your IP
   address, to Hugging Face), and checks it against the checksum Chaya expects before using it. The model stays in
   Chaya's own folder until you delete it in the settings. What was said, word by word with its times, is kept in
   the video's small file in Chaya's own folder, for later features, and the subtitles are saved next to the video.

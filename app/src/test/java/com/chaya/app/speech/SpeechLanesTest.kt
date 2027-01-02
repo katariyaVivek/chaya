@@ -37,12 +37,12 @@ class SpeechLanesTest {
 
     private fun hello(at: Long = 0) = Transcript(
         "en",
-        listOf(Segment(at, at + 1_000, "Hello there.", Parakeet.words(listOf("▁Hello", "▁there."), listOf(0f, 0.5f), at, at + 1_000))),
+        listOf(Segment(at, at + 1_000, "Hello there.", listOf(Word("Hello", at, at + 500, 1f), Word("there.", at + 500, at + 1_000, 1f)))),
     )
 
-    /** Parakeet's files, as if fetched: only their sizes are looked at. */
+    /** Parakeet's file, as if fetched: only its size is looked at. */
     private fun parakeetFetched(dir: File) = SpeechModel.PARAKEET.files.forEach { f ->
-        File(dir, "${SpeechModel.PARAKEET.folder}/${f.name}").apply { parentFile!!.mkdirs() }
+        File(dir, "${f.name}").apply { parentFile!!.mkdirs() }
             .let { RandomAccessFile(it, "rw").use { raf -> raf.setLength(f.size) } }
     }
 
@@ -70,8 +70,7 @@ class SpeechLanesTest {
                 scope = scope,
                 models = SpeechModels(dir),
                 decode = { _, onPiece -> onPiece(FloatArray(10), 0); true },
-                listen = { _, _, _, _, _ -> null },
-                listenParakeet = { _, _, _, _ -> runBlocking { phoneGo.await() }; hello() },
+                listen = { _, _, _, _, _ -> runBlocking { phoneGo.await() }; hello() },
                 listenCloud = { _, _, _ -> runBlocking { cloudGo.await() }; CloudHeard.Said(hello()) },
                 keep = { id, _, _ -> kept += id; true },
                 onBusy = { busy++ },
@@ -119,8 +118,7 @@ class SpeechLanesTest {
                     onPiece(FloatArray(10), 300_000)
                     true
                 },
-                listen = { _, _, _, _, _ -> null },
-                listenParakeet = { _, _, _, stopped ->
+                listen = { _, _, _, _, stopped ->
                     listened += listened.size.toLong()
                     if (listened.size == 2 && hold) {
                         second.complete(Unit)
@@ -188,7 +186,6 @@ class SpeechLanesTest {
                     onPiece(FloatArray(10), 300_000)
                     true
                 },
-                listen = { _, _, _, _, _ -> null },
                 listenCloud = { speech, _, _ ->
                     sent += if (speech == CloudSpeech.GROQ) 1 else 2
                     // Groq hears the first piece, then is busy
@@ -227,7 +224,6 @@ class SpeechLanesTest {
                     onPiece(FloatArray(10), 0)
                     true
                 },
-                listen = { _, _, _, _, _ -> null },
                 listenCloud = { _, _, _ -> if (refuse) CloudHeard.Failed("Groq is busy.") else CloudHeard.Said(hello()) },
                 keep = { _, _, _ -> true },
                 progress = SpeechProgress(folder.newFolder()),
@@ -260,7 +256,7 @@ class SpeechLanesTest {
         assertEquals(60, partial.percent)
         store.clear(4)
         assertNull(store.load(4))
-        assertEquals(Engine.OnPhone(SpeechModel.BASE), Engine.of(Engine.OnPhone(SpeechModel.BASE).key))
+        assertEquals(Engine.OnPhone(SpeechModel.PARAKEET), Engine.of(Engine.OnPhone(SpeechModel.PARAKEET).key))
         assertNull(Engine.of("phone:GONE"))
     }
 
@@ -287,6 +283,6 @@ class SpeechLanesTest {
             mapOf(1L to "Talk", 2L to "Song"),
         )
         assertEquals(SpeechNotice("Making subtitles for 2 videos", "On the phone · 40% · Groq · 80% · 1 waiting", 60), two)
-        assertNull(SpeechNotice.of(mapOf(1L to Making.Fetching(SpeechModel.TINY, 1, 2)), emptyMap()).percent)
+        assertNull(SpeechNotice.of(mapOf(1L to Making.Fetching(SpeechModel.NANO, 1, 2)), emptyMap()).percent)
     }
 }

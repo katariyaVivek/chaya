@@ -1,5 +1,6 @@
 package com.chaya.app.download
 
+import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import com.chaya.app.database.ChayaDatabase
@@ -37,7 +38,8 @@ import java.util.zip.ZipFile
  * real manager and a real Room database run against a stand-in lister and file server.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+// Not Chaya's own application: its start-up runs a second DownloadManager, which tidies the same folder
+@Config(sdk = [35], application = Application::class)
 class DownloadManagerArchiveTest {
 
     private lateinit var context: Context
@@ -887,10 +889,11 @@ class DownloadManagerArchiveTest {
         assertTrue("[$entryPath] old .items/ folder must still exist while old listing is active", deletedFolder.isDirectory)
 
         // Let the old listing exit; it must delete its deferred .items/ folder and release the reserved original name.
+        // The name is released just after the folder goes, so that is what is waited for.
+        val released = CompletableDeferred<Unit>()
+        target.afterNameRelease = { path -> if (path == deletedPath) released.complete(Unit) }
         allowExit.complete(Unit)
-        withTimeout(10_000L) {
-            while (deletedFolder.exists()) delay(10)
-        }
+        withTimeout(10_000L) { released.await() }
         assertFalse("[$entryPath] deferred .items/ folder must be deleted once listing exits", deletedFolder.exists())
 
         // With the original name released and folder gone, starting the same account again can reuse the original name.

@@ -1,5 +1,5 @@
-"""Checks the speech models Chaya pins (desktop/core/src/speech/models.json) against Hugging Face's own list of
-whisper.cpp's models: each file's size, and the SHA-256 its storage names it by. CI runs it, so a pin that is wrong
+"""Checks the speech models Chaya pins (desktop/core/src/speech/models.json) against Hugging Face's own lists
+of the repositories they come from: each file's size, and the SHA-256 its storage names it by. CI runs it, so a pin that is wrong
 fails the build rather than every person's first fetch.
 
     python desktop/engine/check_models.py
@@ -17,10 +17,14 @@ import urllib.request
 from pathlib import Path
 
 PINS = Path(__file__).resolve().parents[1] / 'core' / 'src' / 'speech' / 'models.json'
-LISTING = 'https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main'
+LISTING = 'https://huggingface.co/api/models/{repo}/tree/{commit}'
+# Where a model is that names no repository of its own, as models.rs has it.
+WHISPER = ('ggerganov/whisper.cpp', 'main')
+ENGINES = ('whisper', 'cohere')
 USER_AGENT = 'chaya-check-models/1.0 (+https://github.com/katariyaVivek/chaya)'
-REQUIRED_FIELDS = ('id', 'dtw', 'name', 'file', 'size', 'sha256')
+REQUIRED_FIELDS = ('id', 'name', 'file', 'size', 'sha256')
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+COMMIT_RE = re.compile(r'^[0-9a-f]{40}$')
 
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_BASE_DELAY = 2.0
@@ -79,6 +83,14 @@ def validate_pins(pins):
         if missing:
             errors.append(f"{label}: missing required field(s): {', '.join(missing)}")
 
+        engine = model.get('engine', 'whisper')
+        if engine not in ENGINES:
+            errors.append(f'{label}: engine must be one of {", ".join(ENGINES)}')
+        if engine == 'whisper' and 'dtw' not in model:
+            errors.append(f'{label}: missing required field(s): dtw')
+        if 'repo' in model and not COMMIT_RE.match(str(model.get('commit', ''))):
+            errors.append(f'{label}: commit must name the commit of {model["repo"]} that is pinned')
+
         for field in ('id', 'dtw', 'name', 'file'):
             if field in model and (not isinstance(model[field], str) or not model[field].strip()):
                 errors.append(f'{label}: {field} must be a non-empty string')
@@ -98,6 +110,8 @@ def validate_pins(pins):
                 errors.append(f'{label}: default must be a boolean')
             elif model['default'] is True:
                 default_count += 1
+                if model.get('retired'):
+                    errors.append(f'{label}: a retired model cannot be the default')
 
         if isinstance(raw_id, str) and raw_id.strip():
             if raw_id in seen_ids:
@@ -132,6 +146,11 @@ def load_pins(path=None):
     return pins, validate_pins(pins)
 
 
+def source(model):
+    """(repository, commit) a model is fetched from."""
+    return model.get('repo', WHISPER[0]), model.get('commit', WHISPER[1])
+
+
 def listed(
     url=None,
     *,
@@ -142,8 +161,8 @@ def listed(
     max_total_wait=DEFAULT_MAX_TOTAL_WAIT,
     sleep=None,
 ):
-    """{file: (size, sha256)} for every file Hugging Face lists for whisper.cpp's models."""
-    target = LISTING if url is None else url
+    """{file: (size, sha256)} for every file Hugging Face lists at url, by default whisper.cpp's models."""
+    target = LISTING.format(repo=WHISPER[0], commit=WHISPER[1]) if url is None else url
     sleep_fn = time.sleep if sleep is None else sleep
     headers = _request_headers()
     attempts = max(1, int(max_attempts))
@@ -211,7 +230,7 @@ def problems(pins, found):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Verify pinned Whisper speech models.')
+    parser = argparse.ArgumentParser(description='Verify pinned speech models.')
     parser.add_argument(
         '--offline',
         action='store_true',
@@ -230,13 +249,14 @@ def main(argv=None):
         print(f'All {len(pins)} speech model pins in {PINS.name} are valid (offline).')
         return 0
 
-    try:
-        found = listed()
-    except ListingError as err:
-        print(str(err), file=sys.stderr)
-        return 1
-
-    wrong = problems(pins, found)
+    wrong = []
+    for repo, commit in dict.fromkeys(source(model) for model in pins):
+        try:
+            found = listed(LISTING.format(repo=repo, commit=commit))
+        except ListingError as err:
+            print(f'{repo}: {err}', file=sys.stderr)
+            return 1
+        wrong += problems([model for model in pins if source(model) == (repo, commit)], found)
     for line in wrong:
         print(line)
     if wrong:

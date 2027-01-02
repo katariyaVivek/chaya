@@ -113,8 +113,12 @@ class LibtorrentDownloader(
             // A phone the library was not made for
             return listener.failed(TorrentException("Torrents can't be downloaded on this phone", e))
         } catch (e: Exception) {
+            // Something that went wrong once it was stopped is nobody's business any more
+            currentCoroutineContext().ensureActive()
             return listener.failed(e)
         }
+        // Nor is it told as finished when it was stopped while it wound down
+        currentCoroutineContext().ensureActive()
         // Told only now that nobody is served any more
         listener.finished()
     }

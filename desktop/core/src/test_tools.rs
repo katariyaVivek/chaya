@@ -153,19 +153,21 @@ fn resolve_ffmpeg(ctx: &impl Context, test: &str, allow_path_fallback: bool) -> 
     None
 }
 
-fn resolve_whisper(ctx: &impl Context, test: &str) -> Option<PathBuf> {
-    if let Some(path) = non_empty_path(ctx, "CHAYA_WHISPER") {
-        require_configured_executable(ctx, "CHAYA_WHISPER", &path, &["--help"]);
+/// Resolves a listening program, whisper-cli or chaya-listen, from `variable`.
+fn resolve_listener(ctx: &impl Context, variable: &str, test: &str) -> Option<PathBuf> {
+    if let Some(path) = non_empty_path(ctx, variable) {
+        require_configured_executable(ctx, variable, &path, &["--help"]);
         return Some(path);
     }
     if is_strict(ctx) {
-        panic!("CHAYA_WHISPER is required for {test} because {}, but it is not set.", strict_reason(ctx));
+        panic!("{variable} is required for {test} because {}, but it is not set.", strict_reason(ctx));
     }
-    skip_notice(test, "CHAYA_WHISPER is not set");
+    skip_notice(test, &format!("{variable} is not set"));
     None
 }
 
-fn resolve_whisper_vulkan(ctx: &impl Context) -> WhisperVulkan {
+/// Resolves a listening program's Vulkan build, from `variable`, and whether it is expected to use a card.
+fn resolve_listener_vulkan(ctx: &impl Context, variable: &str) -> WhisperVulkan {
     let expect_card = match ctx.var_os("CHAYA_EXPECT_CARD") {
         None => false,
         Some(raw) => {
@@ -175,30 +177,31 @@ fn resolve_whisper_vulkan(ctx: &impl Context) -> WhisperVulkan {
             true
         }
     };
-    let program = non_empty_path(ctx, "CHAYA_WHISPER_VULKAN");
+    let program = non_empty_path(ctx, variable);
     if let Some(ref path) = program {
-        require_configured_executable(ctx, "CHAYA_WHISPER_VULKAN", path, &["--help"]);
+        require_configured_executable(ctx, variable, path, &["--help"]);
     }
     if expect_card && program.is_none() {
         panic!(
-            "CHAYA_EXPECT_CARD is set, so CHAYA_WHISPER_VULKAN must also be set to a working Vulkan whisper-cli \
-             binary (refusing silent CPU fallback)."
+            "CHAYA_EXPECT_CARD is set, so {variable} must also be set to a working Vulkan build (refusing silent CPU \
+             fallback)."
         );
     }
     WhisperVulkan { program, expect_card }
 }
 
-fn resolve_whisper_model(ctx: &impl Context, test: &str) -> Option<PathBuf> {
-    if let Some(path) = non_empty_path(ctx, "CHAYA_WHISPER_MODEL") {
+/// Resolves a speech model from `variable`.
+fn resolve_speech_model(ctx: &impl Context, variable: &str, test: &str) -> Option<PathBuf> {
+    if let Some(path) = non_empty_path(ctx, variable) {
         if !ctx.is_file(&path) {
-            panic!("CHAYA_WHISPER_MODEL points to {}, which does not exist or is not a file.", path.display());
+            panic!("{variable} points to {}, which does not exist or is not a file.", path.display());
         }
         return Some(path);
     }
     if is_strict(ctx) {
-        panic!("CHAYA_WHISPER_MODEL is required for {test} because {}, but it is not set.", strict_reason(ctx));
+        panic!("{variable} is required for {test} because {}, but it is not set.", strict_reason(ctx));
     }
-    skip_notice(test, "CHAYA_WHISPER_MODEL is not set");
+    skip_notice(test, &format!("{variable} is not set"));
     None
 }
 
@@ -264,18 +267,33 @@ pub fn joiner(test: &str) -> Option<Joiner> {
 
 /// Resolves `CHAYA_WHISPER`.
 pub fn whisper(test: &str) -> Option<PathBuf> {
-    resolve_whisper(&SystemContext, test)
+    resolve_listener(&SystemContext, "CHAYA_WHISPER", test)
 }
 
 /// Resolves `CHAYA_WHISPER_VULKAN` and `CHAYA_EXPECT_CARD`, failing fast if `CHAYA_EXPECT_CARD` is set without a
 /// valid Vulkan binary.
 pub fn whisper_vulkan() -> WhisperVulkan {
-    resolve_whisper_vulkan(&SystemContext)
+    resolve_listener_vulkan(&SystemContext, "CHAYA_WHISPER_VULKAN")
 }
 
 /// Resolves `CHAYA_WHISPER_MODEL`.
 pub fn whisper_model(test: &str) -> Option<PathBuf> {
-    resolve_whisper_model(&SystemContext, test)
+    resolve_speech_model(&SystemContext, "CHAYA_WHISPER_MODEL", test)
+}
+
+/// Resolves `CHAYA_LISTEN`, chaya-listen.
+pub fn listen(test: &str) -> Option<PathBuf> {
+    resolve_listener(&SystemContext, "CHAYA_LISTEN", test)
+}
+
+/// Resolves `CHAYA_LISTEN_VULKAN`, as [`whisper_vulkan`] does whisper-cli's.
+pub fn listen_vulkan() -> WhisperVulkan {
+    resolve_listener_vulkan(&SystemContext, "CHAYA_LISTEN_VULKAN")
+}
+
+/// Resolves `CHAYA_LISTEN_MODEL`, Cohere Transcribe Nano.
+pub fn listen_model(test: &str) -> Option<PathBuf> {
+    resolve_speech_model(&SystemContext, "CHAYA_LISTEN_MODEL", test)
 }
 
 /// Resolves `CHAYA_ENGINE_DIR` and validates that it carries a working `ffmpeg.exe` or `ffmpeg`.
@@ -362,11 +380,14 @@ mod tests {
         let ctx = FakeContext::default();
         assert_eq!(resolve_ffmpeg(&ctx, "export", false), None);
         assert_eq!(resolve_ffmpeg(&ctx, "join", true), None);
-        assert_eq!(resolve_whisper(&ctx, "speech"), None);
-        assert_eq!(resolve_whisper_model(&ctx, "models"), None);
+        assert_eq!(resolve_listener(&ctx, "CHAYA_WHISPER", "speech"), None);
+        assert_eq!(resolve_speech_model(&ctx, "CHAYA_WHISPER_MODEL", "models"), None);
         assert_eq!(resolve_engine_dir(&ctx, "bundled"), None);
         assert_eq!(resolve_python(&ctx, "engine"), None);
-        assert_eq!(resolve_whisper_vulkan(&ctx), WhisperVulkan { program: None, expect_card: false });
+        assert_eq!(
+            resolve_listener_vulkan(&ctx, "CHAYA_WHISPER_VULKAN"),
+            WhisperVulkan { program: None, expect_card: false }
+        );
     }
 
     #[test]
@@ -401,12 +422,15 @@ mod tests {
             .with_probe("/tools/python3", &["--version"]);
 
         assert_eq!(resolve_ffmpeg(&ctx, "export", false), Some(PathBuf::from("/tools/ffmpeg")));
-        assert_eq!(resolve_whisper(&ctx, "speech"), Some(PathBuf::from("/tools/whisper-cli")));
+        assert_eq!(resolve_listener(&ctx, "CHAYA_WHISPER", "speech"), Some(PathBuf::from("/tools/whisper-cli")));
         assert_eq!(
-            resolve_whisper_vulkan(&ctx),
+            resolve_listener_vulkan(&ctx, "CHAYA_WHISPER_VULKAN"),
             WhisperVulkan { program: Some(PathBuf::from("/tools/whisper-cli-vulkan")), expect_card: true }
         );
-        assert_eq!(resolve_whisper_model(&ctx, "models"), Some(PathBuf::from("/models/ggml-tiny.bin")));
+        assert_eq!(
+            resolve_speech_model(&ctx, "CHAYA_WHISPER_MODEL", "models"),
+            Some(PathBuf::from("/models/ggml-tiny.bin"))
+        );
         assert_eq!(
             resolve_engine_dir(&ctx, "bundled"),
             Some(BundledEngine { dir: PathBuf::from("/engine"), ffmpeg: PathBuf::from("/engine/ffmpeg.exe") })
@@ -439,28 +463,28 @@ mod tests {
     #[should_panic(expected = "CHAYA_WHISPER points to /missing/whisper")]
     fn missing_chaya_whisper_panics_locally() {
         let ctx = FakeContext::default().with_var("CHAYA_WHISPER", "/missing/whisper");
-        let _ = resolve_whisper(&ctx, "speech");
+        let _ = resolve_listener(&ctx, "CHAYA_WHISPER", "speech");
     }
 
     #[test]
     #[should_panic(expected = "CHAYA_WHISPER (/tools/whisper) failed probe")]
     fn broken_chaya_whisper_probe_panics_locally() {
         let ctx = FakeContext::default().with_var("CHAYA_WHISPER", "/tools/whisper").with_file("/tools/whisper");
-        let _ = resolve_whisper(&ctx, "speech");
+        let _ = resolve_listener(&ctx, "CHAYA_WHISPER", "speech");
     }
 
     #[test]
     #[should_panic(expected = "CHAYA_WHISPER_MODEL points to /missing/model.bin")]
     fn missing_chaya_whisper_model_panics_locally() {
         let ctx = FakeContext::default().with_var("CHAYA_WHISPER_MODEL", "/missing/model.bin");
-        let _ = resolve_whisper_model(&ctx, "models");
+        let _ = resolve_speech_model(&ctx, "CHAYA_WHISPER_MODEL", "models");
     }
 
     #[test]
     #[should_panic(expected = "CHAYA_EXPECT_CARD is set, so CHAYA_WHISPER_VULKAN must also be set")]
     fn expect_card_without_vulkan_panics() {
         let ctx = FakeContext::default().with_var("CHAYA_EXPECT_CARD", "1");
-        let _ = resolve_whisper_vulkan(&ctx);
+        let _ = resolve_listener_vulkan(&ctx, "CHAYA_WHISPER_VULKAN");
     }
 
     #[test]
@@ -469,14 +493,14 @@ mod tests {
         let ctx = FakeContext::default()
             .with_var("CHAYA_EXPECT_CARD", "1")
             .with_var("CHAYA_WHISPER_VULKAN", "/missing/vulkan");
-        let _ = resolve_whisper_vulkan(&ctx);
+        let _ = resolve_listener_vulkan(&ctx, "CHAYA_WHISPER_VULKAN");
     }
 
     #[test]
     #[should_panic(expected = "CHAYA_EXPECT_CARD is set to an empty value")]
     fn empty_expect_card_panics() {
         let ctx = FakeContext::default().with_var("CHAYA_EXPECT_CARD", "");
-        let _ = resolve_whisper_vulkan(&ctx);
+        let _ = resolve_listener_vulkan(&ctx, "CHAYA_WHISPER_VULKAN");
     }
 
     #[test]
@@ -514,14 +538,14 @@ mod tests {
     #[should_panic(expected = "CHAYA_WHISPER is required for speech because CI is set")]
     fn ci_requires_chaya_whisper() {
         let ctx = FakeContext::default().with_var("CI", "true");
-        let _ = resolve_whisper(&ctx, "speech");
+        let _ = resolve_listener(&ctx, "CHAYA_WHISPER", "speech");
     }
 
     #[test]
     #[should_panic(expected = "CHAYA_WHISPER_MODEL is required for models because CHAYA_REQUIRE_TEST_TOOLS=1 is set")]
     fn require_test_tools_requires_chaya_whisper_model() {
         let ctx = FakeContext::default().with_var("CHAYA_REQUIRE_TEST_TOOLS", "1");
-        let _ = resolve_whisper_model(&ctx, "models");
+        let _ = resolve_speech_model(&ctx, "CHAYA_WHISPER_MODEL", "models");
     }
 
     #[test]

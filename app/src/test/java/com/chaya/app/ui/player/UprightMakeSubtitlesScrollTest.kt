@@ -156,7 +156,7 @@ class UprightMakeSubtitlesScrollTest {
     fun `partial resume state CTA scrolls above floating Controls and triggers onMake`() {
         val made = mutableListOf<Engine>()
         val partial = Partial(
-            engine = Engine.OnPhone(SpeechModel.TINY),
+            engine = Engine.OnPhone(SpeechModel.NANO),
             piecesDone = 9,
             pieces = 20,
             language = "en",
@@ -169,7 +169,7 @@ class UprightMakeSubtitlesScrollTest {
         )
 
         scrollToBottomAndAssertAboveControls("Resume · 45%")
-        assertEquals(listOf<Engine>(Engine.OnPhone(SpeechModel.TINY)), made)
+        assertEquals(listOf<Engine>(Engine.OnPhone(SpeechModel.NANO)), made)
     }
 
     @Test

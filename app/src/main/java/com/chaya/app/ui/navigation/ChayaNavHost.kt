@@ -47,6 +47,9 @@ import com.chaya.app.library.ZipViewerRoute
 import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.settings.SettingsScreen
+import com.chaya.app.supercut.SUPERCUT_ROUTE
+import com.chaya.app.supercut.SupercutScreen
+import com.chaya.app.supercut.SupercutToOpen
 import com.chaya.app.ui.player.PlayerScreen
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalReducedMotion
@@ -117,6 +120,14 @@ internal fun PendingIntentEffects(
     val pageToOpen by PagesToOpen.pending.collectAsState()
     LaunchedEffect(pageToOpen) {
         if (pageToOpen != null) navController.goTo(Place.BROWSE)
+    }
+
+    // Play all from the Library's Said in videos sheet opens the full-screen clipped playlist reel.
+    val supercutToOpen by SupercutToOpen.pending.collectAsState()
+    LaunchedEffect(supercutToOpen) {
+        val results = supercutToOpen ?: return@LaunchedEffect
+        SupercutToOpen.consume(results)
+        navController.navigate(SUPERCUT_ROUTE) { launchSingleTop = true }
     }
 
     // A "Download complete" notification tapped: wait until stored downloads have finished restoring on cold start
@@ -332,6 +343,12 @@ fun ChayaNavHost(navController: NavHostController) {
             }
             composable(Screen.Bookmarks.route) {
                 BookmarksScreen(onNavigateBack = { navController.popBackStack() }, onOpen = PagesToOpen::open)
+            }
+            composable(SUPERCUT_ROUTE) {
+                SupercutScreen(
+                    onClose = { navController.popBackStack() },
+                    onOpenVideo = { taskId, atMs -> navController.navigate(Screen.playerRoute(taskId, atMs)) },
+                )
             }
         }
     }

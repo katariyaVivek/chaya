@@ -788,15 +788,15 @@ class AccessibilitySemanticsTest {
     fun `SpeechViews Making Fetching exposes polite live region on phase label and omits it on MB counter`() {
         composeRule.setContent {
             MakeSubtitlesCard(
-                state = Making.Fetching(SpeechModel.BASE, done = 25_000_000L, total = 148_000_000L),
+                state = Making.Fetching(SpeechModel.NANO, done = 25_000_000L, total = 335_000_000L),
                 fetched = { false },
                 onMake = {},
                 onStop = {},
             )
         }
 
-        composeRule.onNodeWithText("Fetching the Base model").assert(isPolite)
-        composeRule.onNodeWithText(" · 25 of 148 MB").assert(hasNoLiveRegion)
+        composeRule.onNodeWithText("Fetching the Cohere Nano model").assert(isPolite)
+        composeRule.onNodeWithText(" · 25 of 335 MB").assert(hasNoLiveRegion)
     }
 
     @Test

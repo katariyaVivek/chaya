@@ -414,15 +414,15 @@ def watch(tour, id):
 
 
 def make_subtitles(tour, id):
-    """Subtitles made on the PC: Tiny picked in Settings › Speech recognition (fetched from Hugging Face the first
-    time), then Make subtitles on a saved speech with none. What whisper.cpp heard is listed beside the video."""
+    """Subtitles made on the PC: Cohere Transcribe Nano picked in Settings › Speech recognition (fetched from Hugging
+    Face the first time), then Make subtitles on a saved speech with none. What it heard is listed beside the video."""
     tour.click('#settings-button')
     available = tour.wait(lambda: not tour.js("return document.getElementById('settings-speech').hidden"), 10)
-    tour.js("[...document.querySelectorAll('#speech-models .model__pick')].find(b => b.innerText.startsWith('Tiny'))"
-            "?.click(); return 1")
+    tour.js("[...document.querySelectorAll('#speech-models .model__pick')]"
+            ".find(b => b.innerText.startsWith('Cohere Transcribe Nano'))?.click(); return 1")
     tour.wait(lambda: tour.js(
         "return [...document.querySelectorAll('#speech-models .model__pick')]"
-        ".some(b => b.innerText.startsWith('Tiny') && b.getAttribute('aria-pressed') === 'true')"), 5)
+        ".some(b => b.innerText.startsWith('Cohere Transcribe Nano') && b.getAttribute('aria-pressed') === 'true')"), 5)
     tour.shot('speech-settings', available=bool(available), models=tour.js(
         "return [...document.querySelectorAll('#speech-models .model')].map(m => m.innerText.replace(/\\n/g, ' | '))"))
     tour.click('#settings-button')

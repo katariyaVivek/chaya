@@ -351,9 +351,12 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
     *Partly downloaded* (a fetch stopped part-way), *Delete* beside each of those (freeing its room; it is fetched
     again when next used), and how much room the models take on this PC. The transcript of subtitles Chaya made
     names the model that heard them and whether on the graphics card ("English · 42 lines · Made by Large v3
-    Turbo, on the graphics card", from `videos/ID.json`), as does the note when they are made. They are Tiny
-    (74 MB), Small (465 MB), Large v3 Turbo quantized (547 MB, the default), Medium (1.4 GB), Large v3 (2.9 GB).
-    Each is fetched when first needed from Hugging Face (`ggerganov/whisper.cpp`) into `speech/models/` in the app's
+    Turbo, on the graphics card", from `videos/ID.json`), as does the note when they are made. They are
+    Cohere Transcribe Nano (335 MB) and Cohere Transcribe (1.7 GB), which mishear least in the fourteen languages they
+    know, and Large v3 Turbo quantized (574 MB, the default), for any language. With a language chosen that the model
+    doesn't know, the default listens, and the settings say so. Models Chaya used to offer (Whisper's Tiny, Small, Medium
+    and Large v3: `retired` in `models.json`) are listed only while they take room, with *Delete*.
+    Each is fetched when first needed from Hugging Face, at the commit `models.json` names, into `speech/models/` in the app's
     data folder, as "name.part" until whole (a fetch stopped part-way carries on from what arrived), and kept only
     if its SHA-256 is the one `core/src/speech/models.json` pins; CI checks those pins against Hugging Face's own
     list (`engine/check_models.py`). The language spoken is *Detected*, or picked from the list.
@@ -373,6 +376,11 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
     through music or noise; a segment that only repeats the one before is left out. What it heard, word by word, is kept in the
     video's file (`videos/ID.json`, `core::video`) for the steps that follow. Silences it marks are left out.
     Each word's time comes from the model's attention heads (`-dtw`, which needs flash attention off).
+  - **Cohere Transcribe** is heard by `chaya-listen.exe` instead (`engine/listen`, built by `engine/build_listen.sh` from
+    transcribe.cpp v0.6.0): Chaya's own small program, which takes whisper-cli's arguments it needs and writes the same
+    JSON, so what follows is the same. It hears 20 to 30 seconds at a time, cut at the quietest moment, and hears a
+    stretch the model got stuck on again in halves. The model doesn't say which language it heard, so
+    `core::speech::language` tells it from the words. It has a Vulkan build too, run and fallen back from as below.
   - **The graphics card**: a second build, `whisper-cli-vulkan.exe` (`build_whisper.sh windows-vulkan`, with Khronos'
     Vulkan and SPIR-V headers), runs on NVIDIA, AMD and Intel cards through the Vulkan driver that comes with them.
     Chaya runs it first when Windows has Vulkan (`vulkan-1.dll`) and *Listen on* in Settings › Speech recognition is
@@ -642,7 +650,7 @@ anywhere else. The list of downloads stays on the PC, and so does where playback
 (`videos/` in the app's data folder). The person's own videos are read where they are, never copied, moved,
 changed or uploaded, and the search across every video's lines reads the subtitle files on the PC into memory
 only. Subtitles made on the PC are listened to on the PC; the speech model is the
-only thing fetched for them, once, from Hugging Face (`ggerganov/whisper.cpp`), and checked against its pinned
+only thing fetched for them, once, from Hugging Face, and checked against its pinned
 SHA-256. Only if the person chooses a service in Settings › Speech recognition (Groq, OpenAI or Gemini Transcribe
 with their AI model key, or their own Whisper server at an address they give) is the video's sound sent, to that
 service only, five minutes at a time (`core::speech::cloud`). Pages the person opens in the built-in browser load

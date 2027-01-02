@@ -80,7 +80,7 @@ class SubtitlePipelineCoordinator(
     private val startTranslation: (Long, String, String) -> Unit,
     private val stopTranslation: (Long) -> Unit,
     private val updatePipeline: (Long, (SubtitlePipeline) -> SubtitlePipeline) -> Unit,
-    private val defaultEngine: () -> Engine = { Engine.OnPhone(SpeechModel.TINY) },
+    private val defaultEngine: () -> Engine = { Engine.OnPhone(SpeechModel.NANO) },
     private val durationMs: (DownloadTask) -> Long = ::probeDurationMs,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -270,11 +270,10 @@ class SubtitlePipelineCoordinator(
     }
 
     companion object {
-        /** Picks the best already-fetched on-phone speech model, falling back to Tiny. */
+        /** The most accurate on-phone model already fetched that needs no language chosen, or Cohere Transcribe Nano. */
         fun preferredOnPhoneEngine(models: SpeechModels): Engine {
-            val fetched = listOf(SpeechModel.PARAKEET, SpeechModel.BASE, SpeechModel.TINY)
-                .firstOrNull { models.isFetched(it) }
-            return Engine.OnPhone(fetched ?: SpeechModel.TINY)
+            val fetched = SpeechModel.withoutLanguage.firstOrNull { models.isFetched(it) }
+            return Engine.OnPhone(fetched ?: SpeechModel.NANO)
         }
 
         private fun probeDurationMs(task: DownloadTask): Long {

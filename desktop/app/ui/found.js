@@ -33,11 +33,11 @@ export function firstPick(choices) {
  * Whether the panel opens itself now. It does once for each address that has something to save on it, and only
  * when nothing else is open and the page still has room beside it; after that, only its pill opens it. `offeredFor`
  * is the one address it was last offered for, the panel's only memory, so closing it keeps it closed there.
- * @param {{ address: string, offeredFor: string, something: boolean, open: string | null, fits: boolean }} now
+ * @param {{ address: string, offeredFor: string, something: boolean, open: string | null, fits: boolean, liveOnly?: boolean }} now
  * @returns {{ open: boolean, offeredFor: string }}
  */
-export function offerFound({ address, offeredFor, something, open, fits }) {
-  if (!address || !something || address === offeredFor) return { open: false, offeredFor };
+export function offerFound({ address, offeredFor, something, open, fits, liveOnly = false }) {
+  if (!address || !something || liveOnly || address === offeredFor) return { open: false, offeredFor };
   // Offered once here, whether or not it can open: another panel open, or no room, leaves the pill lit instead.
   return { open: open === null && fits, offeredFor: address };
 }

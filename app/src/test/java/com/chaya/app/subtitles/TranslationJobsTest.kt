@@ -367,7 +367,7 @@ class TranslationJobsTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )

@@ -339,12 +339,12 @@ class ChoiceAndMonogramSemanticsTest {
                 fetched = { false },
                 onMake = {},
                 onStop = {},
-                models = listOf(SpeechModel.TINY),
+                models = listOf(SpeechModel.NANO),
                 clouds = listOf(CloudSpeech.GROQ),
             )
         }
 
-        composeRule.onNode(hasText(SpeechModel.TINY.label))
+        composeRule.onNode(hasText(SpeechModel.NANO.label))
             .assert(isRadioButton)
             .assert(hasSelectableGroupAncestor)
             .assertIsSelected()

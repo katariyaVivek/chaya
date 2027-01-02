@@ -167,7 +167,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 60_000L },
                 ioDispatcher = dispatcher,
             )
@@ -230,7 +230,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 30_000L },
                 ioDispatcher = dispatcher,
             )
@@ -272,7 +272,7 @@ class SubtitlePipelineCoordinatorTest {
                 startTranslation = { _, _, _ -> },
                 stopTranslation = {},
                 updatePipeline = { _, _ -> },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 0L },
                 ioDispatcher = dispatcher,
             )
@@ -301,7 +301,7 @@ class SubtitlePipelineCoordinatorTest {
                 startTranslation = { _, _, _ -> },
                 stopTranslation = {},
                 updatePipeline = { _, _ -> },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 0L },
                 ioDispatcher = dispatcher,
             )
@@ -338,7 +338,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )
@@ -382,7 +382,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )
@@ -437,7 +437,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )
@@ -497,7 +497,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )
@@ -547,7 +547,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )
@@ -595,7 +595,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )
@@ -643,7 +643,7 @@ class SubtitlePipelineCoordinatorTest {
                 startTranslation = { _, _, _ -> translationStarts++ },
                 stopTranslation = {},
                 updatePipeline = { _, _ -> },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 0L },
                 ioDispatcher = dispatcher,
             )
@@ -699,7 +699,7 @@ class SubtitlePipelineCoordinatorTest {
                         if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
                     }
                 },
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
                 ioDispatcher = dispatcher,
             )
@@ -719,34 +719,28 @@ class SubtitlePipelineCoordinatorTest {
     // ---- preferredOnPhoneEngine tests ---- //
 
     @Test
-    fun `preferredOnPhoneEngine selects PARAKEET over BASE over TINY and falls back to TINY`() {
+    fun `preferredOnPhoneEngine takes the most accurate model fetched, and falls back to Cohere Nano`() {
         val dir = folder.newFolder("speech-models")
         val models = SpeechModels(dir)
 
-        // Nothing fetched -> fallback to TINY.
-        assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+        // Nothing fetched -> the one that would be fetched.
+        assertEquals(Engine.OnPhone(SpeechModel.NANO), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
 
-        // TinyASR fetched -> still TINY: it hears one language, which nobody chose for this video.
+        // TinyASR fetched -> still Nano: it hears one language, which nobody chose for this video.
         writeSparseModel(dir, SpeechModel.TINYASR_HI_MR_UR)
-        assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+        assertEquals(Engine.OnPhone(SpeechModel.NANO), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
 
-        // Only TINY fetched -> TINY.
-        writeSparseModel(dir, SpeechModel.TINY)
-        assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+        // Part of Parakeet -> not one that can be used.
+        val file = SpeechModel.PARAKEET.files.single()
+        RandomAccessFile(File(dir, file.name), "rw").use { it.setLength(file.size - 1) }
+        assertEquals(Engine.OnPhone(SpeechModel.NANO), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
 
-        // BASE fetched -> BASE beats TINY.
-        writeSparseModel(dir, SpeechModel.BASE)
-        assertEquals(Engine.OnPhone(SpeechModel.BASE), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
-
-        // Partial PARAKEET (missing a file) -> still picks BASE.
-        val firstParakeetFile = SpeechModel.PARAKEET.files.first()
-        val partialTarget = File(dir, "${SpeechModel.PARAKEET.folder}/${firstParakeetFile.name}")
-        partialTarget.parentFile?.mkdirs()
-        RandomAccessFile(partialTarget, "rw").use { it.setLength(firstParakeetFile.size) }
-        assertEquals(Engine.OnPhone(SpeechModel.BASE), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
-
-        // Full PARAKEET fetched -> PARAKEET beats BASE and TINY.
+        // Only Parakeet -> no other model is fetched.
         writeSparseModel(dir, SpeechModel.PARAKEET)
         assertEquals(Engine.OnPhone(SpeechModel.PARAKEET), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+
+        // Both -> Nano.
+        writeSparseModel(dir, SpeechModel.NANO)
+        assertEquals(Engine.OnPhone(SpeechModel.NANO), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
     }
 }

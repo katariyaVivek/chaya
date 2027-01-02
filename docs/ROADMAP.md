@@ -138,10 +138,26 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 - **Saying when a newer Chaya is out, on the phone.** Done: once a day after opening, Chaya asks GitHub Releases
   ([#500](https://github.com/katariyaVivek/chaya/pull/500)), shows a signal dot on Home's Settings button and a plain
   row in Settings that opens the release page in the phone's browser, and documents it in the privacy policy.
+- **Play all supercut reel from Library subtitle search, on the phone.** Done: tapping *Play all N* in the Library's
+  *Said in videos* sheet opens a full-screen Stage Night clipped playlist reel in one Media3 `ExoPlayer`, interleaved
+  across videos, trimmed to per-word timestamps (with 200 ms padding) when saved or subtitle line bounds otherwise,
+  with swipe navigation and tap-to-open-full-video. Exporting the reel as an MP4 supercut is not yet supported.
 - **TinyASR for subtitles, on the phone** ([#512](https://github.com/katariyaVivek/chaya/pull/512)). Done: *Make
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
-  English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
-  (speed, battery), and on Windows.
+  English in it among them. Next: try it on real phones (speed, battery), and on Windows.
+- **Fewer, better speech models, in both apps.** Done: Cohere Transcribe 2.0's Nano is the phone's first choice and the
+  full one is offered on Windows; Parakeet Ultra replaces Parakeet v3 on the phone. Whisper's Tiny and Base (the phone)
+  and Tiny, Small, Medium and Large v3 (Windows) are gone; Large v3 Turbo stays for every other language. Next: try Nano
+  and Parakeet Ultra on real phones (speed, memory, battery).
+- **Time-fitted video cuts on the phone.** Done: pick an available duration in the player (*I have…*) to build an
+  on-device cut from the video's subtitles and chapters, preview kept vs. skipped segments live on the seek bar,
+  restore any dimmed gap with a tap, and jump across skipped passages through `PlaybackService` in full screen,
+  picture-in-picture, and with the screen off.
+- **Live HLS past-window clipping, on Windows.** Done: when a browsed page plays a live HLS stream, the browser bar
+  shows a *Live* badge and a one-press pill (*Save the last 2 minutes*, or the stream's actual retained window when
+  shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live
+  clip* side sheet for *Last 30 seconds*, *Last 2 minutes*, and *All available*. Segments are fetched oldest-first
+  so fast-moving sliding windows drop as little as possible, and any already-evicted segments are skipped honestly.
 
 ## Next
 

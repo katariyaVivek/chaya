@@ -14,6 +14,9 @@ import com.chaya.app.SharedLinks
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.history.PagesToOpen
+import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.supercut.SUPERCUT_ROUTE
+import com.chaya.app.supercut.SupercutToOpen
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,6 +48,7 @@ class ChayaNavHostIntentRoutingTest {
         SharedLinks.pending.value?.let(SharedLinks::consume)
         OpenedDownloads.pending.value?.let(OpenedDownloads::consume)
         PagesToOpen.pending.value?.let(PagesToOpen::consume)
+        SupercutToOpen.clear()
     }
 
     private fun task(
@@ -137,6 +141,7 @@ class ChayaNavHostIntentRoutingTest {
                         navArgument(Screen.VIEWER_TASK_ID) { type = NavType.LongType },
                     ),
                 ) {}
+                composable(SUPERCUT_ROUTE) {}
             }
         }
         composeRule.waitForIdle()
@@ -290,5 +295,21 @@ class ChayaNavHostIntentRoutingTest {
         composeRule.runOnIdle { nav.popBackStack() }
         composeRule.waitForIdle()
         assertEquals(Screen.Home.route, composeRule.runOnIdle { nav.currentDestination?.route })
+    }
+
+    @Test
+    fun `SupercutToOpen routes to supercut and consumes pending without changing DownloadsScreen`() {
+        start(restored = false, downloads = emptyList())
+        val results = LineSearch.Results(
+            hits = listOf(LineSearch.Hit(1L, "Video 1", "en", 1_000L, 2_000L, "actually", listOf(0 until 8))),
+            total = 1,
+        )
+
+        SupercutToOpen.open(results)
+        composeRule.waitForIdle()
+
+        assertNull(SupercutToOpen.pending.value)
+        assertEquals(results, SupercutToOpen.active.value)
+        assertEquals(SUPERCUT_ROUTE, composeRule.runOnIdle { nav.currentDestination?.route })
     }
 }

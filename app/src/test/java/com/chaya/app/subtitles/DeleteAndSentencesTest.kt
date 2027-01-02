@@ -170,7 +170,7 @@ class DeleteAndSentencesTest {
     fun `the speech models dialog lists what is on the phone and deletes one`() {
         val models = mutableListOf<SpeechModel>()
         composeRule.setContent { SpeechModelsDialog(listOf(SpeechModel.PARAKEET), onDelete = { models += it }, onDismiss = {}) }
-        composeRule.onNodeWithText("Best on the phone · European languages · 671 MB").assertExists()
+        composeRule.onNodeWithText("25 European languages · 486 MB").assertExists()
         composeRule.onNodeWithText("Delete").performClick()
         assertEquals(listOf(SpeechModel.PARAKEET), models)
     }

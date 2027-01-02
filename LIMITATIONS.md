@@ -82,6 +82,10 @@ These are deliberate scope decisions, not open bugs.
   of the saved bytes reads the same); otherwise that file starts over, so two different files are never joined. A
   download saved from a page, not from a link, has no link to look up, so a refusal there is final. The lookup uses
   your sign-in only if the first one did.
+- **Time-fitted cuts of a video with subtitles** (the phone): choose how long you have (from two minutes up to the
+  video's full length) and Chaya builds a cut on the device from the transcript and chapters, without calling a server
+  or AI model. Playback skips the dimmed gaps in the foreground, in full screen, in picture-in-picture, and with the
+  screen off; tapping a dimmed gap on the seek bar puts that passage back in without restarting.
 - **Blocking ads, trackers, pop-ups and redirects** in the browser, with EasyList, EasyPrivacy, uBlock Origin's
   own lists (with the parts they include), Peter Lowe's list, IndianList, and AdGuard's Mobile Ads and Popups (the
   sign-up and notification boxes pages lay over themselves): requests to ad and tracking
@@ -116,6 +120,11 @@ These are deliberate scope decisions, not open bugs.
   *Search*, Chaya requests a short grounded answer with citations to those moments, drops any uncited sentence, and falls
   back silently to the moments if offline or the model fails.
 
+- **Play all supercut reel from Library subtitle search** (the phone): tapping *Play all N* in the *Said in videos*
+  sheet plays every kept match back to back in one full-screen Media3 `ExoPlayer` clipped playlist, interleaved across
+  videos and trimmed to saved word timestamps (with 200 ms padding) or subtitle line bounds. Exporting the reel as an
+  MP4 supercut is not supported yet.
+
 ## What Chaya does not do
 
 - **Vouching for the files it finds.** *Find files* lists what strangers' servers offer under a name. Chaya checks that
@@ -147,6 +156,8 @@ These are deliberate scope decisions, not open bugs.
 - **Players fed only through `MediaSource`** on other sites, where no file or manifest ever
   crosses the network. Supporting them would need a custom media pipeline or Chromium-level hooks.
 - **Live broadcasts**, and videos with nothing saveable; Chaya says so instead of trying.
+
+  On Windows, when a web page plays an unencrypted or AES-128 live HLS stream with a retained sliding window, the browser bar offers a one-press pill to save the recent past window (with a *Live clip* side sheet for other lengths) as an MP4 in the Library. Continuous live recording, DRM-protected live streams, live DASH streams, and live clipping on Android are not supported.
 - **Players embedded from another server, on an old WebView.** Video in such a frame is found by a
   script that runs inside it, which needs Android System WebView with document-start scripts (any
   recent version). A frame's player that gets its stream some other way than its own requests (a
@@ -158,10 +169,20 @@ These are deliberate scope decisions, not open bugs.
   yt-dlp-ejs and gallery-dl are fetched. Python itself, the libraries bundled beside them
   (`requests`, `urllib3` and the rest) and Chaya's own code change only with a new APK, so a release
   that needs a newer library than the APK carries, or another Python, is skipped until then.
-- **Parakeet for every language.** *Make subtitles* on the phone with Parakeet hears English, Russian, Ukrainian and
-  22 more European languages only; for others (Hindi, Chinese, Japanese, Arabic…) choose TinyASR, Tiny or Base, or a
-  service with your key. Parakeet is a 671 MB download, needs about 1 GB of free memory while it listens, and adds about
-  20 MB to the app (sherpa-onnx's ONNX Runtime).
+- **The phone's two accurate models for every language.** *Make subtitles* hears fourteen languages with Cohere Nano
+  (Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and
+  Vietnamese) and 25 European ones with Parakeet Ultra, Russian and Ukrainian among them. Speech in any other comes out
+  as nonsense in one of those, and neither says so: choose TinyASR in that language, or a service with your key.
+  Subtitles made by themselves after a download use the first of the two that is on the phone, whatever is spoken. Nano
+  is a 335 MB download and needs about 700 MB of free memory while it listens; Parakeet Ultra 486 MB and about 1 GB.
+- **Whisper on the phone.** Its two small models misheard too much to keep: read sentences came out with 27% of words
+  wrong in Catalan, 43% in Tagalog and more than half in Galician and Welsh. Languages that only they
+  tried to hear now need a service with your key, or Chaya for Windows' Large v3 Turbo: Basque, Breton, Catalan, Faroese,
+  Galician, Haitian Creole, Hausa, Hawaiian, Javanese, Latin, Lingala, Luxembourgish, Malagasy, Maori, Nepali, Occitan,
+  Pashto, Sanskrit, Shona, Sindhi, Somali, Sundanese, Swahili, Tagalog, Tibetan, Welsh, Yiddish and Yoruba.
+- **Cohere Transcribe on Windows in other languages.** Both of its models hear the same fourteen languages. With another
+  one chosen in Settings › Speech recognition, Large v3 Turbo listens instead; with *Detected*, speech in another
+  language comes out wrong, so choose Large v3 Turbo for videos in many languages.
 - **TinyASR guessing the language, or hearing two at once.** It listens in the one language you choose on the card, so
   it is not used for subtitles made by themselves after a download, where nobody has chosen one. English words in
   Hindi are heard, in English letters; other mixtures are untried. A stretch of speech it says nothing of is heard a
@@ -179,9 +200,8 @@ These are deliberate scope decisions, not open bugs.
   and the services to one between them; others wait their turn. Android 15 stops background work of this kind after
   six hours a day; what was heard is kept, and *Resume* picks it up.
 - **Subtitles as good as Windows' (the phone).** A video saved from a link keeps the site's own subtitles in the
-  language spoken, when the site has them. One without can have them made on the phone with whisper.cpp's Tiny or
-  Base model (a phone's memory and battery, which mishear more than Windows' larger ones), with Parakeet
-  (`SpeechModel.PARAKEET`, 25 European languages only), with TinyASR in a language you choose, or through a configured cloud speech service (Groq,
+  language spoken, when the site has them. One without can have them made on the phone with Cohere
+  Transcribe's Nano model (Windows also has the full one, which mishears less), with Parakeet Ultra, with TinyASR in a language you choose, or through a configured cloud speech service (Groq,
   OpenAI, Gemini Transcribe, or your own); a long video is listened to five minutes at a time, so a word said
   across the cut can be lost. A stream kept only in the cache is saved as an MP4 first. The phone keeps one
   language of subtitles per video; translations sit beside them.

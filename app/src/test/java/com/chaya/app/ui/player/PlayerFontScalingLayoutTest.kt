@@ -1,6 +1,9 @@
 package com.chaya.app.ui.player
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -24,6 +27,8 @@ import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import com.chaya.app.cut.CutPlan
+import com.chaya.app.cut.CutSegment
 import com.chaya.app.downloads.SaidSheet
 import com.chaya.app.speech.Engine
 import com.chaya.app.speech.Making
@@ -373,7 +378,7 @@ class PlayerFontScalingLayoutTest {
                 onMake = {},
                 onStop = {},
                 partial = Partial(
-                    engine = Engine.OnPhone(SpeechModel.TINY),
+                    engine = Engine.OnPhone(SpeechModel.NANO),
                     piecesDone = 2,
                     pieces = 5,
                     language = "en",
@@ -598,4 +603,90 @@ class PlayerFontScalingLayoutTest {
     @Test
     fun `ChapterSheet renders single-line timestamps above chapter titles at 2x font scale`() =
         verifyChapterSheetTimestamps(2.0f)
+
+    // -----------------------------------------------------------------------------------------
+    // 10. CutSheet: single-line target time + Play cut / Full video action pair at 1.5x & 2.0x
+    // -----------------------------------------------------------------------------------------
+
+    private fun verifyCutSheet(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val plan = CutPlan(
+            videoDurationMs = 900_000L,
+            targetDurationMs = 300_000L,
+            segments = listOf(
+                CutSegment(0L, 120_000L, 0, 12, 1.0, kept = true),
+                CutSegment(120_000L, 720_000L, 13, 60, 0.2, kept = false),
+                CutSegment(720_000L, 900_000L, 61, 75, 0.9, kept = true),
+            ),
+        )
+        setScaledContent {
+            CutSheet(
+                videoDurationMs = 900_000L,
+                targetMs = 300_000L,
+                plan = plan,
+                onTargetChange = {},
+                onPlayCut = {},
+                onFullVideo = {},
+                onDismiss = {},
+            )
+        }
+        assertSingleLineTimestamp("CutSheet target time at ${scale}x", "5:00")
+        assertActionPairFits("Play cut", "Full video", scale, scrollFirst = true)
+    }
+
+    @Test
+    fun `CutSheet renders target time and actions cleanly at 1_5x font scale`() =
+        verifyCutSheet(1.5f)
+
+    @Test
+    fun `CutSheet renders target time and actions cleanly at 2x font scale`() =
+        verifyCutSheet(2.0f)
+
+    // -----------------------------------------------------------------------------------------
+    // 11. Metadata chip FlowRow: ChapterButton + ClipsButton + CutButton at 1.5x & 2.0x
+    // -----------------------------------------------------------------------------------------
+
+    private fun verifyMetadataChipFlowRow(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val chapters = listOf(
+            Chapter(start = 0L, end = 300_000L, title = "Introduction"),
+            Chapter(start = 300_000L, end = 900_000L, title = "Architecture"),
+        )
+        val plan = CutPlan(
+            videoDurationMs = 900_000L,
+            targetDurationMs = 300_000L,
+            segments = listOf(
+                CutSegment(0L, 120_000L, 0, 12, 1.0, kept = true),
+                CutSegment(120_000L, 720_000L, 13, 60, 0.2, kept = false),
+                CutSegment(720_000L, 900_000L, 61, 75, 0.9, kept = true),
+            ),
+        )
+        setScaledContent {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier.padding(horizontal = PageMargin),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChapterButton(chapters = chapters, current = 0, onClick = {})
+                ClipsButton(count = 2, onClick = {})
+                CutButton(activePlan = plan, onClick = {})
+            }
+        }
+        val chapterBounds = composeRule.onNode(hasContentDescription("Chapters")).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertWithinPhoneWidth("ChapterButton at ${scale}x", chapterBounds)
+        val clipsBounds = assertActionFits("2 clips", minHeight = 32.dp)
+        val cutBounds = assertActionFits("5:00 cut")
+        assertFalse("Chapter and Clips pills overlap at ${scale}x", overlaps(chapterBounds, clipsBounds))
+        assertFalse("Chapter and Cut pills overlap at ${scale}x", overlaps(chapterBounds, cutBounds))
+        assertFalse("Clips and Cut pills overlap at ${scale}x", overlaps(clipsBounds, cutBounds))
+    }
+
+    @Test
+    fun `Metadata chip FlowRow with CutButton reflows cleanly at 1_5x font scale`() =
+        verifyMetadataChipFlowRow(1.5f)
+
+    @Test
+    fun `Metadata chip FlowRow with CutButton reflows cleanly at 2x font scale`() =
+        verifyMetadataChipFlowRow(2.0f)
 }
