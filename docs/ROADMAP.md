@@ -142,3 +142,158 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   on-device cut from the video's subtitles and chapters, preview kept vs. skipped segments live on the seek bar,
   restore any dimmed gap with a tap, and jump across skipped passages through `PlaybackService` in full screen,
   picture-in-picture, and with the screen off.
+- **Live HLS past-window clipping, on Windows.** Done: when a browsed page plays a live HLS stream, the browser bar
+  shows a *Live* badge and a one-press pill (*Save the last 2 minutes*, or the stream's actual retained window when
+  shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live
+  clip* side sheet for *Last 30 seconds*, *Last 2 minutes*, and *All available*. Segments are fetched oldest-first
+  so fast-moving sliding windows drop as little as possible, and any already-evicted segments are skipped honestly.
+
+## Next
+
+Both apps are level again (Android 0.6.0, Windows 0.4.0), but for torrents. New in both: *Find files*, which finds files on the
+internet by name, misspelled or not, in eleven free places and in the person's own sites and search plugins, the closest
+names or the newest first, with pictures, and saves them, a web page's video or pictures too without opening it; no key and no server of Chaya's. On the phone, Back in the
+browser goes back the way the person came and reaches Home last, and a file saved by a site's own Download button is in the
+Library with the rest. Search plugins run sealed off on both (`PluginBox`, `box.py`). Both say when a saved file is a program before opening it
+(`FileRisk.kt`, `risk.rs`). The phone downloads torrents itself (Android 9 and newer), from *Find files* or a `magnet:` link;
+choosing among a torrent's files, `.torrent` files and torrents on Windows could follow. ODCrawler's list has not grown since 2023 and its database dump is offline, so if its search goes
+too, Eyedex is the only index of open directories left and another is worth looking for. What could come next:
+
+- **Caption styles on the phone.** The phone makes subtitles with each word's time, as Windows does, and exports clips
+  with subtitles drawn on, so Highlight, Karaoke, Pop and One at a time can follow (#155).
+- **Opening an editor project in the editors themselves.** The files are checked as XML and by the Windows tour, but
+  not yet imported into Final Cut Pro, Resolve or Premiere Pro.
+- **Signing the Windows installer.** The SignPath application is in; `desktop.yml` is ready to sign the program and
+  the installer once `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_API_TOKEN` are set (docs/BUILD_AND_TEST.md), tried
+  first with a test-signing run.
+- From the Windows plan's *Later, perhaps*: who is speaking, and listening without downloading.
+
+The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
+[`history/plan-after-v0.4.md`](history/plan-after-v0.4.md). What is left:
+
+- **Chaya for Windows.** Started: its design system is in
+  [`desktop/design/`](../desktop/design/README.md) (Day and Night themes, Geist, the download button,
+  the address bar, the download row, motion with an opacity-only reduced mode). The app is Tauri 2
+  on WebView2 ([`desktop/`](../desktop/README.md)): its window follows Windows' theme or the
+  person's, and recognises a pasted link with the phone's rules (#50). A video or post is looked up
+  with the phone's engine, which the installer carries with its own Python and QuickJS, and its
+  qualities are shown (#51). What can be saved as plain files downloads, with pause, resume, cancel,
+  and a Retry that looks the link up again, into a Downloads list kept across restarts (#52).
+  Qualities whose picture and sound come apart are joined by a cut-down ffmpeg the app carries, and
+  YouTube's files come in pieces, three at a time (#53). HLS streams (#54) and DASH streams are fetched
+  piece by piece and saved as MP4s (#55). A built-in browser opens pages, searches and accounts in
+  the window, and takes over a page's media downloads (#56). It finds what a page's players load and
+  lists it, the main video first (#57). A stream found on a page (HLS or DASH) offers its qualities,
+  and a video site's own page is looked up as its link is (#58). Ads are blocked in the browser as on
+  the phone: the phone's engine and lists, ported, block a page's requests, its ad pop-ups and its ad
+  boxes, with a shield that counts them and lets the person show a site's ads (#59). What is saved
+  from a page carries the browser's sign-in, as on the phone, so content behind the person's own login
+  saves (#60). A link that needs a sign-in offers *Sign in to* the site, then *Use my sign-in*, as on the
+  phone (#61). The first test on a Windows PC brought fixes: a cancelled download's button resets, and
+  the browser's page runs edge to edge under the bar (#62). CI tours the installed app on Windows and keeps
+  pictures of each step (#64); panels lie over a picture of the page, and F5 reloads it (#65); the page never
+  moves, the bar is one row, and the window opens big and where it was left (#66); ads inside frames from
+  other sites are blocked, and Home replaces the bar's close (#67). An Instagram or X account saves as one
+  ZIP, as on the phone (#68). The browser has tabs, up to ten, kept for the next start (#69); Pinterest
+  pins are looked up as on the phone (#70); Chaya draws its own title bar (#71), and a video's fullscreen
+  fills the screen (#72). The Downloads list narrows by kind, site and name (#73), is in sections by day
+  (#74), and shows as a grid of tiles with a picture viewer (#76), as the phone's library does. Qualities
+  only in VP8 or VP9 (YouTube's 4K for many videos) save as WebM (#75). The owner has used the preview
+  build on a Windows PC (after #75) and found it working; CI installs and tours the app on Windows at every
+  change, and the newest build is always at the `windows-preview` release.
+
+  Releases are `windows-v*` tags (#77): a release page each, and Chaya offers its own updates in its settings,
+  checked once a day and signed. The installer is not signed with a certificate yet, so SmartScreen asks before
+  it runs; a certificate can be added later without other changes (docs/BUILD_AND_TEST.md). The first release,
+  `windows-v0.1.0`, went out on 28 October 2026, started from GitHub's website (#78). Watch, understand and clip
+  followed, step by step in [`history/plan-watch-understand-clip.md`](history/plan-watch-understand-clip.md), and is Chaya for Windows 0.2.0 (#80 to #106, under *Released*);
+  Stage and the editor projects are 0.3.0. Next for Windows: signing the installer (SignPath's free certificate for open-source projects, once the owner's
+  application is approved), then perhaps *Later, perhaps* in that plan. The phone's last library pieces (choosing
+  several in the grid, looking inside a saved ZIP) can come in between.
+
+0. **First: check #48 on the phone.** #47's name search kept its first look for 3 seconds, so a page
+   that drew its name late and then went quiet (7movies) kept no name; #48 looks again when the kept
+   result runs out. #48 also reads a stream's length from its playlist, so the quality sheet
+   estimates sizes for players embedded from another server.
+1. **Check the video-site path end to end on a phone.** The engine, the join and the UI have each
+   been tested, but a real lookup followed by a real download has not run in one piece. A
+   walkthrough scenario for it would make that repeatable.
+2. **Decide whether YouTube is practical on a phone.** `device-tests.yml` logs how long and how much
+   memory the solver needs on YouTube's current player (`ChayaDevice` in `device-numbers.txt`, a
+   run artifact). The first full run (all 17 device tests passing) has those numbers; read them
+   before deciding.
+3. **More picture formats for joining.** Done. Android now joins H.264, HEVC, and AV1 tracks with AAC into MP4 via
+   Media3's `Mp4Muxer` (uniform across API 26–36) and VP8/VP9 tracks with Opus or Vorbis into WebM via Android's
+   `MediaMuxer`, unlocking 1440p and 4K qualities.
+4. **Time YouTube's three pieces at once on a phone** (#38). Compare a long YouTube download with
+   one piece at a time. If YouTube limits speed by address rather than by connection, change
+   `HttpDownloader.PIECES_AT_ONCE`.
+5. **A fresh address after a 403.** Done, on both apps. A download from a link remembers the link and each
+   track's identity (yt-dlp's format id, its exact size, YouTube's `lmt`); Try again, and the first refusal while it
+   runs, look the link up again. Saved bytes are kept only when the identity matches and the last 64 KiB saved are
+   served again byte for byte, so two files are never joined into one. A second refusal ends it with its own message.
+   (#168 for Windows, #169 for Android.) Then the races around it on Android, each found with the TLA+ model in
+   [`models/download-refresh/`](models/download-refresh/README.md) and replayed as a test before it was fixed: a
+   pause, removal or Try again now stands through a new download's first store, a finished picture and a join
+   ([#172](https://github.com/katariyaVivek/chaya/pull/172)); a second tap of Resume waits until fresh addresses are
+   stored, and Room's writes of a download land one at a time, each storing it as it is then, so a late write never
+   puts an expired address back over fresh bytes ([#173](https://github.com/katariyaVivek/chaya/pull/173)).
+   Left: a device walkthrough of an expired YouTube download (the lookup itself has not run on a phone in a test), and
+   what the model's README lists as still simplified (a pause that stops a transfer at once, finishing as one step).
+6. **Downloads on Wi-Fi only**, as an opt-in setting, **off by default**. The owner mostly downloads
+   on mobile data, so nothing may ever wait for Wi-Fi unless the person turns this on.
+7. Ads inside YouTube's own videos: the phone runs uBlock Origin's scriptlets now (most of them, the `trusted-`
+   ones from its own lists included), with its full lists and Chaya's own pop-up guard and video-ad emptying, and a
+   site's procedural hiding (`:has-text`, `:upward`, `:xpath`...). Sites' service workers are judged on the phone too,
+   and a page that sends itself to an ad on a timer is stopped. Left: `trusted-edit-inbound-object`. Chaya for Windows
+   has the same now (`chaya-core`'s
+   `adblock`, the phone's scriptlets through `bridge.js`); left there: a frame's own navigations, and pages whose
+   CSP refuses the scriptlets' requests to the app.
+8. **More services for Make subtitles.** The phone sends the sound to Google's Gemini Transcribe 1 with the Gemini
+   key, and to any address that answers OpenAI's `/audio/transcriptions` (a Whisper server on a PC, or a host the
+   person chooses). Chaya for Windows offers the same in Settings › Speech recognition, with Groq and OpenAI too
+   (`core::speech::cloud`). Left: a run with a real Gemini key on each.
+
+## Done: watch, understand and clip (Chaya for Windows 0.2.0)
+
+Chaya for Windows learns what [Vimpo](https://vimpo.app/) does on a Mac: a player for what was saved,
+subtitles made on the PC, translation beside the original with the person's own model, highlights, and clips
+with the subtitles burned in. The steps are in [`history/plan-watch-understand-clip.md`](history/plan-watch-understand-clip.md), and what Vimpo does in
+[`vimpo-reference.md`](vimpo-reference.md).
+
+Step 1 is merged: a saved video or sound plays in Chaya, with the site's subtitles (saved beside it as
+"name.en.srt" at download) drawn over it and listed beside it, a line clicked to play from there, speed, full
+window, and playback starting where it stopped.
+
+Step 2 is merged: *Make subtitles* on any saved video (or for every download), listened to on the PC by whisper.cpp
+with a model fetched once from Hugging Face and checked against its pinned SHA-256; Settings › Speech recognition
+picks the model and the language. Then the player was organised as Vimpo's is (step 1b): its own controls over
+the picture, and tabs beside it, Transcript and Subtitles. Step 3 is merged in two parts: subtitles made on the PC
+come in lines of 1 to 5 seconds that follow the speech, cut by each word's time; and they are made on the graphics
+card where the PC has one (whisper.cpp's Vulkan build), on the processor where not. Step 4 is merged: Settings ›
+AI model sets up the person's own AI service or a model on their PC (the key in Windows Credential Manager), with
+*Test*. Step 5 is merged: the player's Subtitles tab translates a video's subtitles with the person's model (the
+whole transcript going with every batch) and shows the original and the translation together, each language in its
+own style, a version for each model. Step 6 is merged: the Highlights tab finds the moments worth watching with
+the person's model, lists them and marks them on the seek bar. Step 7 is merged: clips, made from lines chosen in
+the transcript (Ctrl+B) or from highlights, listed in a Clips tab and trimmed on a timeline whose edges snap to the
+lines. Step 8 is merged: clips saved as videos with their subtitles drawn on (Windows' own H.264 encoder) or as
+SRT files, from an Export dialog. Step 9 is merged: a video from the PC dropped on the window (or added from
+Windows' file picker) is listed where it is and works as a download does, and the Downloads find box finds every
+line said in every video and opens the player there. After the plan came subtitles put right (#103), more export
+options (#104), chapters (#105) and the copied-link key (#106).
+
+## Known rough edges
+
+- The emulator walkthrough sometimes loses the emulator itself: the app is reported as not running,
+  then `adb` goes silent. It happened twice after a stream download that pulled in an extra 720p
+  variant (fixed since), once each on #35 and #37, and twice running on #39. Each time it was
+  loading the local test page, whose ad and looping background play by themselves in every tab that
+  shows it, decoded on the host. Since #39 those two clips are 160×90 at 2 frames a second. After it
+  happened once more on #40, the main clip stopped autoplaying too, and since #41 the emulator has
+  6 GB instead of 4. It happened twice more on #43, once at the very first screen, so it is likely the
+  runner's memory: since #43 the build's Gradle and Kotlin daemons are stopped before the emulator
+  starts, and a failed run prints any out-of-memory kill. If it still happens, split the walkthrough
+  across two emulator runs.
+- Gradle's parallel project execution is off: with Chaquopy it made `kspDebugKotlin` fail on a
+  project lock. The app is a single module, so nothing is lost.
