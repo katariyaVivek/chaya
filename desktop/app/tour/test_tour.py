@@ -995,8 +995,6 @@ def test_run_records_tabs_before_and_finishes_all_screenshots(fake_clock, tmp_pa
                 return not self.showing_downloads
             if "return document.body.classList.contains('showing-downloads')" in script:
                 return self.showing_downloads
-            if "return !document.body.classList.contains('browsing') && document.getElementById('tabstrip').hidden" in script:
-                return not self.browsing
             if "return !document.body.classList.contains('browsing')" in script:
                 return not self.browsing
             if "return document.body.classList.contains('browsing')" in script:
@@ -1005,8 +1003,11 @@ def test_run_records_tabs_before_and_finishes_all_screenshots(fake_clock, tmp_pa
                 return len(self.tabs)
             if "document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())" in script:
                 return list(self.tabs)
+            # On Home the open tabs stay in the top row, with none of them shown
+            if "document.querySelector('#tabstrip .tab--active')" in script:
+                return not self.browsing
             if "document.getElementById('tabstrip').hidden" in script:
-                return (not self.browsing) or self.showing_downloads or len(self.tabs) == 0
+                return self.showing_downloads or len(self.tabs) == 0
             if "document.getElementById('place-browse').hidden" in script:
                 return len(self.tabs) == 0
             if "document.getElementById('address').value" in script:
