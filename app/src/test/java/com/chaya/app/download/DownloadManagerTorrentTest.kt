@@ -1,5 +1,6 @@
 package com.chaya.app.download
 
+import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import com.chaya.app.database.ChayaDatabase
@@ -44,7 +45,8 @@ import kotlin.random.Random
 
 /** Torrents among the downloads: started, stopped, gone on with, removed, and what their files become. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+// Not Chaya's own application: its start-up runs a second DownloadManager, which tidies the same folder
+@Config(sdk = [35], application = Application::class)
 class DownloadManagerTorrentTest {
     @get:Rule
     val temp = TemporaryFolder()

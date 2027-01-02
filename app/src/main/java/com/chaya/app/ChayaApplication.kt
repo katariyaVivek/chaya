@@ -288,8 +288,8 @@ class ChayaApplication : Application() {
         // speech/AI clients on cold start when unused).
         appScope.launch {
             WebViewSignIn.clearStaleCookieFiles(cacheDir)
-            speechModels.deleteRetired()
             downloadManager.restore()
+            speechModels.deleteRetired()
             downloadManager.downloads.first { tasks ->
                 tasks.any { it.subtitlePipeline?.isInFlight == true }
             }

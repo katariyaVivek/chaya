@@ -1,5 +1,6 @@
 package com.chaya.app.download
 
+import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
@@ -38,7 +39,8 @@ import java.util.concurrent.TimeUnit
  * reject the work.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+// Not Chaya's own application: its start-up runs a second DownloadManager, which tidies the same folder
+@Config(sdk = [35], application = Application::class)
 class DownloadManagerServiceLifecycleTest {
 
     private data class ServiceStart(

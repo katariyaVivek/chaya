@@ -1,5 +1,6 @@
 package com.chaya.app.download
 
+import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import com.chaya.app.database.ChayaDatabase
@@ -40,7 +41,8 @@ import java.util.concurrent.TimeUnit
  * (StreamExportOnDeviceTest); here it is a stand-in.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+// Not Chaya's own application: its start-up runs a second DownloadManager, which tidies the same folder
+@Config(sdk = [35], application = Application::class)
 class DownloadManagerStreamSaveTest {
 
     private lateinit var context: Context
