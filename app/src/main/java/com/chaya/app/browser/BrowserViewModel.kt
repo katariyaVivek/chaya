@@ -49,7 +49,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -160,6 +159,22 @@ class BrowserViewModel @JvmOverloads constructor(
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
 
+    /**
+     * Updates [_uiState] atomically and stops any running playlist listing whenever a transition leaves
+     * [BrowserSheet.Playlist]. The side effect runs once after CAS succeeds, never inside [transform].
+     */
+    private inline fun updateUiState(transform: (BrowserUiState) -> BrowserUiState) {
+        var previous: BrowserUiState
+        var next: BrowserUiState
+        do {
+            previous = _uiState.value
+            next = transform(previous)
+        } while (!_uiState.compareAndSet(previous, next))
+        if (previous.sheet == BrowserSheet.Playlist && next.sheet != BrowserSheet.Playlist) {
+            playlistLinks.clear()
+        }
+    }
+
     private val _fallbackNavigation = MutableSharedFlow<FallbackNavigation>(extraBufferCapacity = 1)
     val fallbackNavigation: SharedFlow<FallbackNavigation> = _fallbackNavigation.asSharedFlow()
 
@@ -181,7 +196,7 @@ class BrowserViewModel @JvmOverloads constructor(
                 pendingFallback = null
                 if (state.problem.kind == PlatformException.Kind.UNSUPPORTED) {
                     this@BrowserViewModel.links.clear()
-                    _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
+                    updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
                     _fallbackNavigation.tryEmit(target)
                 }
             }
@@ -209,7 +224,7 @@ class BrowserViewModel @JvmOverloads constructor(
     fun onNavigationInvalidated() {
         cancelMediaVerifications()
         val navigationGeneration = pageGeneration.incrementAndGet()
-        _uiState.update { state ->
+        updateUiState { state ->
             state.copy(
                 navigationGeneration = navigationGeneration,
                 detectedMedia = emptyList(),
@@ -227,7 +242,7 @@ class BrowserViewModel @JvmOverloads constructor(
         pendingFallback = null
         cancelMediaVerifications()
         val navigationGeneration = pageGeneration.incrementAndGet()
-        _uiState.update { state -> state.startedPage(url, navigationGeneration) }
+        updateUiState { state -> state.startedPage(url, navigationGeneration) }
         followAddress(url)
         return navigationGeneration
     }
@@ -248,12 +263,12 @@ class BrowserViewModel @JvmOverloads constructor(
         val shown = (incoming ?: BrowserUiState(navigationGeneration = pageGeneration.incrementAndGet()))
             .withSheetsClosed()
             .copy(canGoBack = canGoBack, canGoForward = canGoForward)
-        _uiState.value = shown
+        updateUiState { shown }
         if (shown.homeVisible || shown.url.isEmpty()) {
             links.clear()
             playlistLinks.clear()
             _watchPlaylist.value = null
-            _uiState.update { it.copy(profile = null, playlist = null) }
+            updateUiState { it.copy(profile = null, playlist = null) }
         } else {
             followAddress(shown.url)
         }
@@ -272,7 +287,7 @@ class BrowserViewModel @JvmOverloads constructor(
         _watchPlaylist.value = if (isVideo && playlistMatch?.kind == PlaylistKind.WATCH_PLAYLIST) playlistMatch else null
         val pagePlaylist = playlistMatch?.takeIf { it.kind != PlaylistKind.WATCH_PLAYLIST }
         val profile = if (isVideo || pagePlaylist != null) null else ProfileMatcher.match(url)
-        _uiState.update { state ->
+        updateUiState { state ->
             val sheet = when {
                 profile == null && state.sheet == BrowserSheet.Profile -> null
                 pagePlaylist == null && state.sheet == BrowserSheet.Playlist -> null
@@ -288,13 +303,13 @@ class BrowserViewModel @JvmOverloads constructor(
      * Only the link lookup follows this: the page state above is deliberately tied to whole documents.
      */
     fun onPageAddressChanged(url: String) {
-        _uiState.update { it.movedWithin(url) }
+        updateUiState { it.movedWithin(url) }
         followAddress(url)
     }
 
     /** The page gave its title, perhaps a new one after moving within itself; a late one from an older document is dropped. */
     fun onTitleChanged(title: String, navigationGeneration: Long) {
-        _uiState.update { it.withTitle(title, navigationGeneration) }
+        updateUiState { it.withTitle(title, navigationGeneration) }
     }
 
     /** Finalizes only the matching document generation before scheduling its optional deeper media scan. */
@@ -306,7 +321,7 @@ class BrowserViewModel @JvmOverloads constructor(
             url != state.url && url != state.movedTo ||
             navigationGeneration != state.navigationGeneration
         ) return
-        _uiState.update { activeState -> activeState.finishedPage(url, title, navigationGeneration) }
+        updateUiState { activeState -> activeState.finishedPage(url, title, navigationGeneration) }
         getApplication<ChayaApplication>().eventLog.record(
             ChayaEvent.PageLoaded(url = ChayaEvent.scrubbed(url) ?: url)
         )
@@ -315,11 +330,11 @@ class BrowserViewModel @JvmOverloads constructor(
 
     /** Ignores late progress callbacks from a document that no longer owns the browser UI. */
     fun onProgressChanged(progress: Int, navigationGeneration: Long) {
-        _uiState.update { state -> state.withProgress(progress, navigationGeneration) }
+        updateUiState { state -> state.withProgress(progress, navigationGeneration) }
     }
 
     fun onNavigationStateChanged(canGoBack: Boolean, canGoForward: Boolean) {
-        _uiState.update { state ->
+        updateUiState { state ->
             state.copy(
                 canGoBack = canGoBack,
                 canGoForward = canGoForward,
@@ -335,7 +350,7 @@ class BrowserViewModel @JvmOverloads constructor(
         playlistLinks.clear()
         _watchPlaylist.value = null
         val navigationGeneration = pageGeneration.incrementAndGet()
-        _uiState.update { state ->
+        updateUiState { state ->
             state.copy(
                 navigationGeneration = navigationGeneration,
                 url = "",
@@ -365,7 +380,7 @@ class BrowserViewModel @JvmOverloads constructor(
             return
         }
         var recorded = false
-        _uiState.update { state ->
+        updateUiState { state ->
             if (navigationGeneration != null && navigationGeneration != state.navigationGeneration) {
                 state
             } else if (whole.pageUrl != null && whole.pageUrl != state.url) {
@@ -398,7 +413,7 @@ class BrowserViewModel @JvmOverloads constructor(
         if (media.pageUrl != null && media.pageUrl != state.url) return
         val key = "${state.navigationGeneration}\u0000${media.normalizedUrl}"
         if (!countedSegments.add(key)) return
-        _uiState.update { current ->
+        updateUiState { current ->
             if (current.navigationGeneration != state.navigationGeneration) {
                 current
             } else {
@@ -410,7 +425,7 @@ class BrowserViewModel @JvmOverloads constructor(
     /** Keeps the active document's latest page and player hints; reports from a retired document are dropped. */
     fun onPageMeta(meta: PageMeta, navigationGeneration: Long) {
         val previous = _uiState.value.pageMeta?.heading
-        _uiState.update { state ->
+        updateUiState { state ->
             if (navigationGeneration != state.navigationGeneration) state else state.copy(pageMeta = meta)
         }
         // The name the page gave its media, in Diagnostics: a wrong one on some site is seen there, not guessed at.
@@ -423,7 +438,7 @@ class BrowserViewModel @JvmOverloads constructor(
 
     /** Converts the delayed affordance into one page-bound JavaScript scan request for the active page. */
     fun requestThoroughScan() {
-        _uiState.update { state ->
+        updateUiState { state ->
             if (!state.showThoroughScan || state.homeVisible || state.detectedMedia.isNotEmpty()) {
                 state
             } else {
@@ -440,7 +455,7 @@ class BrowserViewModel @JvmOverloads constructor(
 
     /** Clears a dispatched request so recomposition cannot execute the same user opt-in twice. */
     fun completeThoroughScanRequest(request: ThoroughScanRequest) {
-        _uiState.update { state ->
+        updateUiState { state ->
             if (state.thoroughScanRequest == request) {
                 state.copy(thoroughScanRequest = null)
             } else {
@@ -517,7 +532,7 @@ class BrowserViewModel @JvmOverloads constructor(
     private fun offerThoroughScanAfterDelay(url: String, navigationGeneration: Long) {
         viewModelScope.launch {
             delay(THOROUGH_SCAN_OFFER_DELAY_MILLIS)
-            _uiState.update { state ->
+            updateUiState { state ->
                 if (navigationGeneration != state.navigationGeneration ||
                     state.url != url ||
                     state.homeVisible ||
@@ -544,7 +559,7 @@ class BrowserViewModel @JvmOverloads constructor(
     fun analyzeStream(media: DetectedMedia, durationSeconds: Double? = null) {
         val ask = qualityAsk.incrementAndGet()
         val loading = BrowserSheet.Quality(QualityPickerState.Loading)
-        _uiState.update { it.copy(sheet = loading) }
+        updateUiState { it.copy(sheet = loading) }
 
         viewModelScope.launch {
             val result = readQualities(media)
@@ -573,7 +588,7 @@ class BrowserViewModel @JvmOverloads constructor(
             )
             // Only into the picker still waiting for this answer: one closed meanwhile (dismissed, another
             // sheet opened, the page left) stays closed, and a newer question's picker keeps waiting for its own.
-            _uiState.update { state ->
+            updateUiState { state ->
                 if (ask == qualityAsk.get() && state.sheet == loading) state.copy(sheet = BrowserSheet.Quality(picker)) else state
             }
         }
@@ -601,7 +616,7 @@ class BrowserViewModel @JvmOverloads constructor(
                 onFailure = { error ->
                     // The picker's "Save anyway" opens on the page that asked, never on one opened since.
                     val picker = BrowserSheet.Quality(streamError(media, error))
-                    _uiState.update { state ->
+                    updateUiState { state ->
                         if (state.navigationGeneration == generation) state.copy(sheet = picker) else state
                     }
                 }
@@ -695,7 +710,7 @@ class BrowserViewModel @JvmOverloads constructor(
     }
 
     fun dismissQualityPicker() {
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Quality>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Quality>()) }
     }
 
     fun downloadMedia(media: DetectedMedia) {
@@ -753,24 +768,24 @@ class BrowserViewModel @JvmOverloads constructor(
     }
 
     fun toggleMediaSheet() {
-        _uiState.update { it.copy(sheet = it.sheet.toggled(BrowserSheet.Media)) }
+        updateUiState { it.copy(sheet = it.sheet.toggled(BrowserSheet.Media)) }
     }
 
     fun dismissMediaSheet() {
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Media>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Media>()) }
     }
 
     fun openAdBlockSheet() {
-        _uiState.update { it.copy(sheet = BrowserSheet.AdBlock) }
+        updateUiState { it.copy(sheet = BrowserSheet.AdBlock) }
     }
 
     fun dismissAdBlockSheet() {
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.AdBlock>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.AdBlock>()) }
     }
 
     /** Asks about notifications before [download] starts: a sentence first, then Android's own question. */
     fun askAboutNotifications(download: AskedDownload) {
-        _uiState.update { it.copy(sheet = BrowserSheet.Notifications(download)) }
+        updateUiState { it.copy(sheet = BrowserSheet.Notifications(download)) }
     }
 
     /**
@@ -779,7 +794,7 @@ class BrowserViewModel @JvmOverloads constructor(
      */
     fun answerNotifications(): AskedDownload? {
         var asked: AskedDownload? = null
-        _uiState.update { state ->
+        updateUiState { state ->
             asked = (state.sheet as? BrowserSheet.Notifications)?.download
             state.copy(sheet = state.sheet.without<BrowserSheet.Notifications>())
         }
@@ -808,18 +823,18 @@ class BrowserViewModel @JvmOverloads constructor(
         if (playlistMatch != null && playlistMatch.kind != PlaylistKind.WATCH_PLAYLIST) {
             _watchPlaylist.value = null
             playlistLinks.open(playlistMatch)
-            _uiState.update { it.copy(playlist = playlistMatch, sheet = BrowserSheet.Playlist) }
+            updateUiState { it.copy(playlist = playlistMatch, sheet = BrowserSheet.Playlist) }
             return true
         }
         if (links.look(url)) {
             _watchPlaylist.value = playlistMatch?.takeIf { it.kind == PlaylistKind.WATCH_PLAYLIST }
-            _uiState.update { it.copy(sheet = BrowserSheet.Link) }
+            updateUiState { it.copy(sheet = BrowserSheet.Link) }
             return true
         }
         _watchPlaylist.value = null
         val profile = ProfileMatcher.match(url)
         if (profile != null) {
-            _uiState.update { it.copy(profile = profile, sheet = BrowserSheet.Profile) }
+            updateUiState { it.copy(profile = profile, sheet = BrowserSheet.Profile) }
             return true
         }
         if (allowOther) {
@@ -830,7 +845,7 @@ class BrowserViewModel @JvmOverloads constructor(
                 if (fallback != null && state is LinkState.Failed && state.match.url == fallback.url) {
                     handleFallback(state)
                 } else if (state !is LinkState.Idle) {
-                    _uiState.update { it.copy(sheet = BrowserSheet.Link) }
+                    updateUiState { it.copy(sheet = BrowserSheet.Link) }
                 }
                 return true
             }
@@ -844,11 +859,11 @@ class BrowserViewModel @JvmOverloads constructor(
     // ------------------------------------------------------------------ //
 
     fun toggleProfileSheet() {
-        _uiState.update { if (it.profile == null) it else it.copy(sheet = it.sheet.toggled(BrowserSheet.Profile)) }
+        updateUiState { if (it.profile == null) it else it.copy(sheet = it.sheet.toggled(BrowserSheet.Profile)) }
     }
 
     fun dismissProfileSheet() {
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Profile>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Profile>()) }
     }
 
     /** Whether the browser here is signed in to [platform], so saving with that sign-in can be offered. */
@@ -862,17 +877,17 @@ class BrowserViewModel @JvmOverloads constructor(
         val profile = _uiState.value.profile ?: return
         val request = profile.archiveRequest(useSignIn)
         downloadManager.startArchive(request)
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Profile>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Profile>()) }
         onStarted(request.fileName)
     }
 
     fun toggleLinkSheet() {
-        _uiState.update { it.copy(sheet = it.sheet.toggled(BrowserSheet.Link)) }
+        updateUiState { it.copy(sheet = it.sheet.toggled(BrowserSheet.Link)) }
     }
 
     fun dismissLinkSheet() {
         pendingFallback = null
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
     }
 
     // ------------------------------------------------------------------ //
@@ -885,7 +900,7 @@ class BrowserViewModel @JvmOverloads constructor(
         links.clear()
         _watchPlaylist.value = null
         playlistLinks.open(match)
-        _uiState.update { it.copy(playlist = match, sheet = BrowserSheet.Playlist) }
+        updateUiState { it.copy(playlist = match, sheet = BrowserSheet.Playlist) }
     }
 
     /** Opens or closes the playlist picker for the current page's YouTube playlist or channel. */
@@ -897,13 +912,13 @@ class BrowserViewModel @JvmOverloads constructor(
         }
         val match = current.playlist ?: return
         playlistLinks.open(match)
-        _uiState.update { it.copy(sheet = BrowserSheet.Playlist) }
+        updateUiState { it.copy(sheet = BrowserSheet.Playlist) }
     }
 
     /** Closes the playlist picker sheet and stops any running listing through its `stop_path`. */
     fun dismissPlaylistSheet() {
         playlistLinks.clear()
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Playlist>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Playlist>()) }
     }
 
     /** Retries listing the current YouTube playlist or channel. */
@@ -965,10 +980,10 @@ class BrowserViewModel @JvmOverloads constructor(
         val found = links.freshFound() ?: run {
             // Looked up again because the addresses may have expired: the sheet shows the new answer, even when the
             // choice was made from the notification question, which had taken the sheet's place.
-            if (links.state.value !is LinkState.Idle) _uiState.update { it.copy(sheet = BrowserSheet.Link) }
+            if (links.state.value !is LinkState.Idle) updateUiState { it.copy(sheet = BrowserSheet.Link) }
             return
         }
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
         downloadManager.save(found, choice, subtitlePipeline)
         onStarted(choice.label)
     }
@@ -982,7 +997,7 @@ class BrowserViewModel @JvmOverloads constructor(
         val post = links.freshAnswer() as? LinkState.FoundPost ?: return
         val chosen = indices.distinct().filter { it in post.items.indices }
         if (chosen.isEmpty()) return
-        _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
+        updateUiState { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
         downloadManager.save(post, chosen)
         onStarted(chosen.size)
     }
