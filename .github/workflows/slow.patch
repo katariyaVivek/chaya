@@ -1,0 +1,102 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index edb900f..6a9fb1d 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1228,6 +1228,13 @@ static inline void ggml_deinterleave_f32(
+ 
+ // ggml_compute_forward_mul_mat
+ 
++
++#include <time.h>
++#include <stdlib.h>
++static int slow_big(void){static int v=-1; if(v<0){const char*e=getenv("SLOW_BIG"); v=e?atoi(e):99;} return v;}
++static double slow_by(void){static double v=-1; if(v<0){const char*e=getenv("SLOW_BY"); v=e?atof(e):1;} return v;}
++static double slow_now(void){struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec*1e-9;}
++static void slow_end(int ith,double t0){ if(ith<slow_big())return; double n=slow_now(), e=n+(n-t0)*(slow_by()-1); while(slow_now()<e){} }
+ static void ggml_compute_forward_mul_mat_one_chunk(
+     const struct ggml_compute_params * params,
+     struct ggml_tensor * dst,
+@@ -1534,7 +1541,7 @@ UseGgmlGemm2:;
+         if ((nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
+             num_rows_per_vec_dot = 1;
+         }
+-        ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
++        double t0=slow_now(); ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end); slow_end(params->ith,t0);
+ 
+         if (nth >= nchunk0 * nchunk1) {
+             break;
+@@ -3220,12 +3227,14 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ 
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
++        double t0 = slow_now(); const bool mm = node->op == GGML_OP_MUL_MAT;
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+         if (n_fused > 0) {
+             node_n += n_fused;
+         } else {
+             ggml_compute_forward(&params, node);
+         }
++        if (!mm) slow_end(state->ith, t0);
+ 
+         if (state->ith == 0 && cplan->abort_callback &&
+                 cplan->abort_callback(cplan->abort_callback_data)) {
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+index e0a42ca..eb31069 100644
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -75,6 +75,12 @@
+ 
+ #define MM256_SET_M128I(a, b) _mm256_insertf128_si256(_mm256_castsi128_si256(b), (a), 1)
+ 
++#include <time.h>
++#include <stdlib.h>
++static int slow_big(void){static int v=-1; if(v<0){const char*e=getenv("SLOW_BIG"); v=e?atoi(e):99;} return v;}
++static double slow_by(void){static double v=-1; if(v<0){const char*e=getenv("SLOW_BY"); v=e?atof(e):1;} return v;}
++static double slow_now(void){struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec*1e-9;}
++static void slow_end(int ith,double t0){ if(ith<slow_big())return; double n=slow_now(), e=n+(n-t0)*(slow_by()-1); while(slow_now()<e){} }
+ namespace {
+ 
+ inline float unhalf(ggml_fp16_t d) {
+@@ -721,6 +727,7 @@ class tinyBLAS {
+         while (job < nb_job) {
+             const int64_t ii = (job % ytiles) * RM * BM;
+             const int64_t jb =  job / ytiles;
++            double t0 = slow_now();
+             const int64_t jr0 = BLOC_POS(jb  , jj_BN, SIZE_BN);
+             const int64_t jrN = BLOC_POS(jb+1, jj_BN, SIZE_BN);
+ 
+@@ -741,6 +748,7 @@ class tinyBLAS {
+                 GGML_ASSERT(jj == jj2);
+             }
+ 
++            slow_end(params->ith, t0);
+             job = ggml_threadpool_chunk_add(params->threadpool, 1);
+         }
+ 
+diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
+index f515c57..6e3f06a 100644
+--- a/ggml/src/ggml-cpu/repack.cpp
++++ b/ggml/src/ggml-cpu/repack.cpp
+@@ -4232,6 +4232,13 @@ static int repack_mxfp4_to_mxfp4_8_bl(struct ggml_tensor * t, int interleave_blo
+     GGML_UNUSED(data_size);
+ }
+ 
++
++#include <time.h>
++#include <stdlib.h>
++static int slow_big(void){static int v=-1; if(v<0){const char*e=getenv("SLOW_BIG"); v=e?atoi(e):99;} return v;}
++static double slow_by(void){static double v=-1; if(v<0){const char*e=getenv("SLOW_BY"); v=e?atof(e):1;} return v;}
++static double slow_now(void){struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec*1e-9;}
++static void slow_end(int ith,double t0){ if(ith<slow_big())return; double n=slow_now(), e=n+(n-t0)*(slow_by()-1); while(slow_now()<e){} }
+ namespace ggml::cpu::repack {
+ // repack
+ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS>
+@@ -4774,7 +4781,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+                 continue;
+             }
+ 
+-            forward_mul_mat_one_chunk(params, dst, src0_start, src0_end, src1_start, src1_end);
++            double t0=slow_now(); forward_mul_mat_one_chunk(params, dst, src0_start, src0_end, src1_start, src1_end); slow_end(params->ith,t0);
+ 
+             current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
+         }

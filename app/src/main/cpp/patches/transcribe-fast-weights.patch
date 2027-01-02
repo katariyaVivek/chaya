@@ -1,3 +1,43 @@
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+index 36b8005..e0a42ca 100644
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -572,7 +572,7 @@ class tinyBLAS {
+     }
+ 
+     bool matmul(int64_t m, int64_t n) {
+-#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__)
++#if !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__) && !defined(__ARM_NEON)
+         if (k % KN != 0)
+             return false;
+ #endif
+@@ -670,6 +670,26 @@ class tinyBLAS {
+                 }
+             }
+         }
++#elif defined(__ARM_NEON)
++        // Chaya: what is left of a length that isn't a multiple of KN, as attention over any stretch of sound has, filled up
++        // with zeros. Without it the whole product is left to one dot product at a time.
++        const int64_t rem = k % KN;
++        if (rem != 0) {
++            TA a[KN] = {};
++            TB b[KN] = {};
++            V  Av[RM];
++            for (int64_t i = 0; i < RM; ++i) {
++                std::copy_n(A + lda * (ii + i) + k - rem, rem, a);
++                Av[i] = load<V>(a);
++            }
++            for (int64_t j = 0; j < RN; ++j) {
++                std::copy_n(B + ldb * (jj + j) + k - rem, rem, b);
++                V Bv = load<V>(b);
++                for (int64_t i = 0; i < RM; ++i) {
++                    Cv[j][i] = madd(Av[i], Bv, Cv[j][i]);
++                }
++            }
++        }
+ #endif
+         for (int64_t j = 0; j < RN; ++j)
+             for (int64_t i = 0; i < RM; ++i)
 diff --git a/src/transcribe-load-common.cpp b/src/transcribe-load-common.cpp
 index d6330d4..5c88612 100644
 --- a/src/transcribe-load-common.cpp

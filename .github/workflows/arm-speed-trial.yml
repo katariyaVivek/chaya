@@ -16,11 +16,13 @@ jobs:
           lscpu | head -20; sudo apt-get update -q >/dev/null; sudo apt-get install -y -q ninja-build clang ffmpeg >/dev/null
           git clone -q https://github.com/handy-computer/transcribe.cpp tc
           cd tc; git checkout -q fcdf11ce393741db1bf7a84c9d3b6d74c6684866; git apply ../app/src/main/cpp/patches/transcribe-fast-weights.patch
+          cp -r . ../ts; (cd ../ts && git apply ../.github/workflows/slow.patch)
           for v in fp16:armv8.2-a+dotprod+fp16; do
             n=${v%%:*}
             cmake -S . -B b-$n -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-g -DCMAKE_CXX_FLAGS=-g -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=${v#*:} >/dev/null
             ninja -C b-$n transcribe-cli | tail -1
           done
+          cd ../ts; cmake -S . -B b -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 >/dev/null; ninja -C b transcribe-cli | tail -1
       - name: Models
         run: |
           h=https://huggingface.co/handy-computer
@@ -28,12 +30,12 @@ jobs:
           curl -sSfL -o ultra.gguf $h/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q4_K_M.gguf &
           wait; ls -l *.gguf
           ffmpeg -v error -stream_loop 2 -i desktop/core/tests/fixtures/jfk.m4a -t 28 -ar 16000 -ac 1 -c:a pcm_s16le s.wav
-      - name: Profile
+      - name: Time
         run: |
-          sudo apt-get install -y -q linux-tools-common linux-tools-$(uname -r) >/dev/null || true
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          for m in nano ultra; do for t in 1 4; do
-            perf record -q -e cpu-clock -F 999 -o p.data tc/b-fp16/bin/transcribe-cli -m $m.gguf -r 3 --threads $t --timestamps word s.wav > /dev/null 2> e.txt || true
-            echo "RESULT $m t=$t $(grep -o 'load=.*' e.txt | tail -1)"
-            perf report -i p.data --no-children --stdio -g none --percent-limit 0.7 --sort symbol 2>/dev/null | grep -v '^#' | grep . | sed "s/^/PROF $m $t /"
-          done; done
+          go() { for i in 1 2 3; do "$@" 2>&1 | grep -oE 'encode=.*'; done | sort | head -1; }
+          for l in 27.84 28.00 28.08 28.16; do ffmpeg -v error -y -stream_loop 2 -i desktop/core/tests/fixtures/jfk.m4a -t $l -ar 16000 -ac 1 -c:a pcm_s16le l.wav
+            for m in nano ultra; do echo "RESULT $m length=$l $(go tc/b-fp16/bin/transcribe-cli -m $m.gguf --threads 4 l.wav)"; done; done
+          for m in nano ultra; do for by in 2.5 4; do for t in 1 2 3 4; do for r in 1 0; do
+            echo "RESULT $m 2 fast cores, others ${by}x slower, threads=$t fast=$((1-r)) $(SLOW_BIG=2 SLOW_BY=$by TRANSCRIBE_NO_REPACK=$r go ts/b/bin/transcribe-cli -m $m.gguf --threads $t s.wav)"
+          done; done; done; done
+          for m in nano ultra; do tc/b-fp16/bin/transcribe-cli -m $m.gguf --threads 4 s.wav | grep ^text; done
