@@ -35,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chaya.app.cut.CutEngine
 import com.chaya.app.cut.CutPlan
+import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.subtitles.Chapter
+import com.chaya.app.cut.CutSegment
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
@@ -68,6 +71,37 @@ internal fun CutPlan.toTimeCutSchedule(): TimeCutSchedule =
         windows = keptSegments.map { CutWindow(it.startMs, it.endMs) },
         targetDurationMs = targetDurationMs,
     )
+
+/**
+ * The plan that [PlaybackService] is playing, for a player screen opened while its cut is still running (back from
+ * the Library, or from the notification), so the seek bar shows the cut and it can be changed or ended.
+ *
+ * The passages are the ones [CutEngine] makes for the same length, kept as the schedule says, since a tap may have put
+ * some back. When the subtitles or chapters have changed since and those no longer match, each gap in the schedule is
+ * one skipped part.
+ */
+internal fun TimeCutSchedule.toCutPlan(
+    lines: List<SubtitleLine>,
+    chapters: List<Chapter>,
+    videoDurationMs: Long,
+): CutPlan {
+    val kept = windows.toSet()
+    val built = CutEngine.build(lines, chapters, videoDurationMs, targetDurationMs)
+    val same = built.copy(segments = built.segments.map { it.copy(kept = CutWindow(it.startMs, it.endMs) in kept) })
+    if (same.toTimeCutSchedule().windows == windows) return same
+
+    fun part(startMs: Long, endMs: Long, kept: Boolean) =
+        CutSegment(startMs, endMs, firstLineIndex = 0, lastLineIndex = 0, score = 0.0, kept = kept)
+    val parts = mutableListOf<CutSegment>()
+    var at = 0L
+    for (window in windows) {
+        if (window.startMs > at) parts += part(at, window.startMs, kept = false)
+        parts += part(window.startMs, window.endMs, kept = true)
+        at = window.endMs
+    }
+    if (videoDurationMs > at) parts += part(at, videoDurationMs, kept = false)
+    return CutPlan(videoDurationMs, targetDurationMs, parts)
+}
 
 /** Pill button under the video title in [PlayerScreen]: *I have…* (or active cut length). */
 @Composable

@@ -322,6 +322,8 @@ private fun PlayerScreenContent(
     // The settings: speed, Loop video, the sleep timer, and Lock screen
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var activeCut by remember(taskId) { mutableStateOf<CutPlan?>(null) }
+    // The cut the service was already playing when this screen opened, shown once the subtitles are read
+    var runningCut by remember(taskId) { mutableStateOf<TimeCutSchedule?>(null) }
     var showCutSheet by rememberSaveable(taskId) { mutableStateOf(false) }
     var dialTargetMs by remember(taskId) { mutableLongStateOf(0L) }
     var previewCut by remember(taskId) { mutableStateOf<CutPlan?>(null) }
@@ -367,8 +369,9 @@ private fun PlayerScreenContent(
             override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
                 sleep = PlaybackCommands.sleepTimerFromBundle(extras)
                 PlaybackCommands.failureSentenceFromBundle(extras)?.let { failure = it }
-                if (PlaybackCommands.timeCutFromBundle(extras) == null && !showCutSheet) {
-                    activeCut = null
+                if (PlaybackCommands.timeCutFromBundle(extras) == null) {
+                    runningCut = null
+                    if (!showCutSheet) activeCut = null
                 }
             }
         }
@@ -383,6 +386,7 @@ private fun PlayerScreenContent(
                 sleep = PlaybackCommands.sleepTimerFromBundle(connected.sessionExtras)
                 val reused = bindControllerToTask(connected, taskId, startAtMs)
                 if (reused) {
+                    runningCut = PlaybackCommands.timeCutFromBundle(connected.sessionExtras)
                     syncVideoInfo(connected)
                     speed = connected.playbackParameters.speed
                     loop = connected.repeatMode == Player.REPEAT_MODE_ONE
@@ -705,6 +709,12 @@ private fun PlayerScreenContent(
     val effectiveCutDurationMs = lengthMs.takeIf { it > 0L } ?: subtitles?.lines?.lastOrNull()?.end ?: 0L
     val displayedCut = if (showCutSheet) previewCut else activeCut
 
+    LaunchedEffect(runningCut, subtitles, chapters, effectiveCutDurationMs) {
+        val running = runningCut ?: return@LaunchedEffect
+        val lines = subtitles?.lines ?: return@LaunchedEffect
+        activeCut = running.toCutPlan(lines, chapters, effectiveCutDurationMs)
+    }
+
     fun openCutSheet() {
         val lines = subtitles?.lines ?: return
         val totalMs = effectiveCutDurationMs
@@ -722,6 +732,7 @@ private fun PlayerScreenContent(
         val current = activeCut ?: return
         val updated = current.restoreAtPosition(positionMs)
         if (updated == current) return
+        runningCut = null
         activeCut = updated
         controller?.sendCustomCommand(
             PlaybackCommands.SET_TIME_CUT,
@@ -1174,6 +1185,7 @@ private fun PlayerScreenContent(
                         translations = VideoTranslations()
                         found = null
                         choosingFrom = null
+                        runningCut = null
                         activeCut = null
                         previewCut = null
                         showCutSheet = false
@@ -1418,6 +1430,7 @@ private fun PlayerScreenContent(
                 onPlayCut = {
                     val chosenPlan = previewCut
                     showCutSheet = false
+                    runningCut = null
                     if (chosenPlan != null && !chosenPlan.isFullVideo && chosenPlan.keptSegments.isNotEmpty()) {
                         activeCut = chosenPlan
                         controller?.sendCustomCommand(
@@ -1432,6 +1445,7 @@ private fun PlayerScreenContent(
                     previewCut = null
                 },
                 onFullVideo = {
+                    runningCut = null
                     activeCut = null
                     previewCut = null
                     showCutSheet = false

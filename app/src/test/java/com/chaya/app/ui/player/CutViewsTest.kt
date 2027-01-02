@@ -272,6 +272,31 @@ class CutViewsTest {
     }
 
     @Test
+    fun `a cut already playing comes back whole when the player is opened again`() {
+        val (lines, durationMs) = sampleTranscript()
+        val plan = CutEngine.build(lines = lines, videoDurationMs = durationMs, targetDurationMs = 180_000L)
+        val restored = plan.restoreSegment(plan.segments.indexOfFirst { !it.kept })
+        val running = PlaybackCommands.timeCutFromBundle(PlaybackCommands.timeCutArgs(restored.toTimeCutSchedule()))!!
+
+        // The passages too, so a tap on a dimmed one puts back that passage and not the whole gap
+        assertEquals(restored, running.toCutPlan(lines, emptyList(), durationMs))
+    }
+
+    @Test
+    fun `a cut whose subtitles changed since still shows exactly what plays`() {
+        val (lines, durationMs) = sampleTranscript()
+        val schedule = TimeCutSchedule(listOf(CutWindow(1_234L, 50_000L), CutWindow(90_000L, 120_000L)), 180_000L)
+
+        val plan = schedule.toCutPlan(lines, emptyList(), durationMs)
+
+        assertEquals(schedule, plan.toTimeCutSchedule())
+        assertEquals(
+            listOf(0L to 1_234L, 50_000L to 90_000L, 120_000L to durationMs),
+            plan.skippedSegments.map { it.startMs to it.endMs },
+        )
+    }
+
+    @Test
     fun `renders CutSheet cleanly for visual verification`() {
         val (lines, durationMs) = sampleTranscript()
         val plan = CutEngine.build(lines = lines, videoDurationMs = durationMs, targetDurationMs = 180_000L)
