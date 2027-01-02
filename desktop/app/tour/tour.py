@@ -453,7 +453,7 @@ def make_subtitles(tour, id):
 def restored_tab(tour):
     """The tab kept from the last run (`seed_tabs`), clicked: its page is made then, and the app still answers. Made in
     a synchronous command, WebView2 waited for the window's thread, which was waiting for it: Chaya froze. Once settled,
-    the page's left edge must meet `.page`'s (no empty strip beside the rail)."""
+    the page is as wide as the window last placed it (made while the sidebar slid, it kept its first, narrower place)."""
     tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") >= 1, 10)
     tabs = tour.js("return [...document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())")
     tour.click('#tabstrip .tab .tab__title', 0)
@@ -461,19 +461,23 @@ def restored_tab(tour):
     tour.js("window.__answered = null; window.__TAURI__.core.invoke('list_tabs')"
             ".then(v => (window.__answered = v)); return 1")
     answered = tour.wait(lambda: tour.js("return window.__answered"), 20)
-    page_width = None
-    slot_width = None
-    page_gap = None
+    page_width = placed_width = page_gap = None
     if hasattr(tour.window, 'run_in_page'):
-        tour.wait(lambda: tour.window.run_in_page("return innerWidth"), 10)
+        # Against where the window last asked for the page, not the room beside the sidebar: the panel of what was
+        # found may open over part of that. Waited for, as the page glides aside for it.
+        def gap():
+            nonlocal page_width, placed_width
+            page_width = tour.window.run_in_page("return innerWidth")
+            placed_width = tour.js("return Number((document.getElementById('page').dataset.placed ?? '').split(' ')[2])")
+            both = all(isinstance(w, (int, float)) and w for w in (page_width, placed_width))
+            return round(placed_width - page_width) if both else None
+
         tour.settle()
-        page_width = tour.window.run_in_page("return innerWidth")
-        slot_width = tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().width)")
-        if isinstance(page_width, (int, float)) and isinstance(slot_width, (int, float)):
-            page_gap = round(slot_width - page_width)
+        tour.wait(lambda: (found := gap()) is not None and abs(found) <= 2, 10)
+        page_gap = gap()
     tour.shot('restored-tab', tabs=tabs, answers=bool(answered), shown=(answered or {}).get('active'),
               address=tour.js("return document.getElementById('address').value"),
-              page_width=page_width, slot_width=slot_width, page_gap=page_gap)
+              page_width=page_width, placed_width=placed_width, page_gap=page_gap)
     tour.click('#place-home')
     tour.wait(lambda: tour.js("return !document.body.classList.contains('browsing')"), 10)
 
@@ -1305,7 +1309,7 @@ STEP_INVARIANTS = {
     'restored-tab': (
         (lambda e: bool(e.get('answers')), 'app did not answer after clicking restored tab'),
         (lambda e: e.get('page_gap') is None or abs(e['page_gap']) <= 2,
-         'restored tab page did not meet .page (strip between sidebar and page)'),
+         'restored tab page is not where the window last placed it (strip between sidebar and page)'),
     ),
     'translated': (
         (lambda e: bool(e.get('file')), 'translated subtitle file missing'),
