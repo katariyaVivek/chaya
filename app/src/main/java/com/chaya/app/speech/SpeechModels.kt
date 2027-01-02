@@ -47,7 +47,7 @@ enum class SpeechModel(
     /** The languages (as subtitles are tagged) one of which must be chosen for it; empty for a model that hears any it knows. */
     val languages: List<String> = emptyList(),
     /** For a model that hears any it knows, those; speech in another comes out as nonsense in one of them. */
-    private val knows: String = "",
+    internal val knows: String = "",
 ) {
     /**
      * Cohere Transcribe 2.0 Nano, as transcribe.cpp's author packs it in 4 bits, at a pinned commit: the most accurate

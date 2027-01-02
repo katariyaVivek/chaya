@@ -118,6 +118,45 @@ class TranscriberTest {
     }
 
     @Test
+    fun `every language Parakeet and Cohere know is told from a sentence or two of it`() {
+        val said = mapOf(
+            "bg" to "Не знам какво е това, но ние ще отидем там. Къщата е близо до града.",
+            "cs" to "Nevím, co to je, ale dům je blízko a já se nebojím. Řekl mi to včera.",
+            "da" to "Jeg ved ikke, hvad det er, men huset ligger tæt på byen, og vi går nu.",
+            "de" to "Ich weiß nicht, was das ist, und wir sind auf dem Weg.",
+            "el" to "Δεν ξέρω τι είναι αυτό, αλλά το σπίτι είναι κοντά.",
+            "en" to "I don't know what this is, and we are on the way to the house.",
+            "es" to "No sé lo que es, pero los niños están en la casa con una amiga.",
+            "et" to "Ma ei tea, mis see on, aga maja on linna lähedal ja me läheme nüüd õue.",
+            "fi" to "En tiedä, mitä se on, mutta talo on lähellä ja me menemme nyt.",
+            "fr" to "Je ne sais pas ce que vous voulez, mais nous avons une idée.",
+            "hr" to "Ne znam što je to, ali kuća je blizu i ja se ne bojim.",
+            "hu" to "Nem tudom, hogy mi ez, de a ház közel van, és már megyünk.",
+            "it" to "Non so che cosa vuoi, ma la casa è vicina e sono con una amica.",
+            "lt" to "Aš nežinau, kas tai yra, bet namas yra netoli ir jis buvo čia.",
+            "lv" to "Es nezinu, kas tas ir, bet māja ir tuvu un viņš bija šeit.",
+            "mt" to "Ma nafx x'inhu dan, iżda d-dar hija viċin u jien se mmur għal hemm.",
+            "nl" to "Ik weet niet wat je wilt, maar het huis is dichtbij en we zijn op tijd.",
+            "pl" to "Nie wiem, co to jest, ale dom jest blisko i ja się nie boję.",
+            "pt" to "Eu não sei o que você quer, mas a casa é perto e vou com uma amiga.",
+            "ro" to "Nu știu ce este, dar casa este aproape și noi mergem acum în oraș.",
+            "ru" to "Я не знаю, что это такое, но мы уже идём домой.",
+            "sk" to "Neviem, čo to je, ale dom je blízko a ja som tu, keď ma potrebuješ.",
+            "sl" to "Ne vem, kaj je to, ali hiša je blizu in jaz sem tukaj za vas.",
+            "sv" to "Jag vet inte vad det är, men huset ligger nära staden och vi går nu.",
+            "uk" to "Я не знаю, що це таке, але ми вже йдемо додому.",
+            "ar" to "لا أعرف ماذا تريد، لكن البيت قريب.",
+            "ja" to "これが何なのか分かりませんが、家は近いです。",
+            "ko" to "그게 뭔지 모르겠지만 집은 가까워요.",
+            "vi" to "Tôi không biết đó là gì, nhưng ngôi nhà ở gần đây.",
+            "zh" to "我不知道这是什么，但是房子很近。",
+        )
+        assertEquals(said.keys.associateWith { it }, said.mapValues { LanguageGuess.of(it.value) })
+        val known = SpeechModel.withoutLanguage.flatMap { it.knows.split(' ') }.toSet()
+        assertEquals("each language the models know is tried here", known, said.keys)
+    }
+
+    @Test
     fun `the language is guessed from letters and little words`() {
         assertEquals("en", LanguageGuess.of("And so my fellow Americans, ask not what your country can do for you."))
         assertEquals("ru", LanguageGuess.of("Я не знаю, что это было, но мы так и не поняли."))

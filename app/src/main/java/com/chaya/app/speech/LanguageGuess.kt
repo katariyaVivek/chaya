@@ -3,8 +3,8 @@ package com.chaya.app.speech
 /**
  * Which language a transcript is in, from its letters and its commonest little words, for a model that hears several and
  * doesn't say which it heard (Cohere Transcribe, Parakeet): for the subtitle file's language and the line rules
- * ([SpeechLines]); "und" when it can't tell. Plain Kotlin; Windows' `speech::language` is the same but for Russian and
- * Ukrainian, which only Parakeet hears.
+ * ([SpeechLines]); "und" when it can't tell. Plain Kotlin; Windows' `speech::language` tells only Cohere
+ * Transcribe's languages apart, as it has no Parakeet.
  */
 object LanguageGuess {
     private val common = mapOf(
@@ -19,15 +19,56 @@ object LanguageGuess {
         "vi" to setOf("là", "và", "của", "có", "không", "tôi", "một", "được", "cho", "này", "những", "người", "bạn", "đã"),
         "ru" to setOf("и", "не", "в", "что", "на", "я", "это", "он", "с", "как", "мы", "вы", "но", "так"),
         "uk" to setOf("і", "не", "в", "що", "на", "я", "це", "він", "з", "як", "ми", "ви", "але", "так"),
+        "bg" to setOf("и", "не", "в", "че", "на", "аз", "това", "той", "с", "как", "ние", "вие", "но", "са", "да", "се", "за", "от", "е", "ще"),
+        "sv" to setOf("och", "att", "det", "är", "jag", "som", "på", "en", "av", "för", "inte", "med", "den", "har"),
+        "da" to setOf("og", "at", "det", "er", "jeg", "som", "på", "en", "af", "for", "ikke", "med", "den", "har"),
+        "fi" to setOf("ja", "on", "ei", "se", "että", "hän", "minä", "oli", "ovat", "mutta", "kun", "niin", "mitä", "joka"),
+        "et" to setOf("ja", "on", "ei", "see", "et", "ta", "ma", "oli", "mis", "aga", "kui", "nii", "ka", "kes"),
+        "cs" to setOf("a", "je", "se", "že", "na", "to", "v", "jsem", "si", "ale", "jak", "by", "co", "když"),
+        "sk" to setOf("a", "je", "sa", "že", "na", "to", "v", "som", "si", "ale", "ako", "by", "čo", "keď"),
+        "hr" to setOf("i", "je", "se", "da", "na", "to", "u", "sam", "što", "ali", "kako", "bi", "su", "za"),
+        "sl" to setOf("in", "je", "se", "da", "na", "to", "v", "sem", "kaj", "ali", "kako", "bi", "so", "za"),
+        "hu" to setOf("a", "az", "és", "nem", "hogy", "is", "egy", "van", "ez", "de", "meg", "volt", "már", "csak"),
+        "ro" to setOf("și", "nu", "în", "este", "că", "o", "la", "pe", "cu", "un", "să", "din", "ce", "sunt"),
+        "lt" to setOf("ir", "ne", "yra", "kad", "tai", "į", "su", "aš", "jis", "iš", "bet", "kaip", "buvo", "ar"),
+        "lv" to setOf("un", "ir", "ne", "ka", "tas", "uz", "ar", "es", "viņš", "no", "bet", "kā", "bija", "par"),
+        "mt" to setOf("u", "li", "ta", "huwa", "il", "ma", "dan", "fil", "kien", "għal", "hija", "jew", "minn", "biex"),
     )
+
+    /** Letters that, among these languages, only it writes, or hardly any other does: each found counts as a word does. */
+    private val letters = mapOf(
+        "de" to "ß",
+        "fr" to "êœùç",
+        "es" to "ñ¿¡",
+        "pt" to "ãõ",
+        "it" to "ìò",
+        "pl" to "łęśźń",
+        "vi" to "ơưạảấầậắặẹếềệọốồộớờợụứừựỉịđ",
+        "sv" to "å",
+        "da" to "øæå",
+        "et" to "õ",
+        "cs" to "ěřů",
+        "sk" to "ľĺŕôť",
+        "hr" to "đć",
+        "hu" to "őű",
+        "ro" to "țșăţş",
+        "lt" to "ėįųū",
+        "lv" to "āēīķļņģ",
+        "mt" to "ħġċ",
+        "ru" to "ыэё",
+        "uk" to "іїєґ",
+        "bg" to "ъ",
+    )
+
+    private val cyrillic = setOf("ru", "uk", "bg")
 
     fun of(text: String): String {
         val lower = text.lowercase()
-        val letters = lower.filter { it.isLetter() }
-        if (letters.isEmpty()) return "und"
-        fun count(vararg ranges: CharRange) = letters.count { c -> ranges.any { c in it } }
+        val written = lower.filter { it.isLetter() }
+        if (written.isEmpty()) return "und"
+        fun count(vararg ranges: CharRange) = written.count { c -> ranges.any { c in it } }
         // A script that is a third of the letters is the language's own; the rest is names and borrowed words
-        fun much(count: Int) = count * 3 > letters.length
+        fun much(count: Int) = count * 3 > written.length
         val kana = count('\u3040'..'\u30FF')
         val han = count('\u3400'..'\u4DBF', '\u4E00'..'\u9FFF')
         when {
@@ -37,19 +78,12 @@ object LanguageGuess {
             much(count('\u0370'..'\u03FF', '\u1F00'..'\u1FFF')) -> return "el"
             much(count('\u0600'..'\u06FF', '\u0750'..'\u077F')) -> return "ar"
         }
-        val cyrillic = letters.count { it in 'а'..'я' || it in "ёіїєґ" }
-        val words = lower.split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
-        if (cyrillic * 2 > letters.length) {
-            // Ukrainian has і, ї, є and ґ; Russian has ы, э and ъ
-            val uk = letters.count { it in "іїєґ" }
-            val ru = letters.count { it in "ыэъё" }
-            if (uk != ru) return if (uk > ru) "uk" else "ru"
-            return best(words, listOf("ru", "uk")) ?: "ru"
-        }
-        return best(words, common.keys.filter { it != "ru" && it != "uk" }) ?: "und"
+        val words = lower.split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }.groupingBy { it }.eachCount()
+        val marks = lower.groupingBy { it }.eachCount()
+        val isCyrillic = written.count { it in 'а'..'я' || it in "ёіїєґ" } * 2 > written.length
+        val (language, score) = common.keys.filter { (it in cyrillic) == isCyrillic }.map { language ->
+            language to common.getValue(language).sumOf { words[it] ?: 0 } + letters[language].orEmpty().sumOf { marks[it] ?: 0 }
+        }.maxBy { it.second }
+        return if (score > 0) language else if (isCyrillic) "ru" else "und"
     }
-
-    private fun best(words: List<String>, among: List<String>): String? =
-        among.map { lang -> lang to words.count { it in common.getValue(lang) } }
-            .maxByOrNull { it.second }?.takeIf { it.second > 0 }?.first
 }
