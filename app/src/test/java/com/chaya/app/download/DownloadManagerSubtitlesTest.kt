@@ -189,7 +189,7 @@ class DownloadManagerSubtitlesTest {
             },
             stopTranslation = {},
             updatePipeline = manager::updateSubtitlePipeline,
-            defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+            defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
             durationMs = { 10_000L },
         )
         coordinator.start()
@@ -435,7 +435,7 @@ class DownloadManagerSubtitlesTest {
             startTranslation = { id, _, _ -> firstTranslationStarted.complete(id) },
             stopTranslation = {},
             updatePipeline = manager::updateSubtitlePipeline,
-            defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+            defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
             durationMs = { 10_000L },
         )
         firstCoordinator.start()
@@ -486,7 +486,7 @@ class DownloadManagerSubtitlesTest {
                 startTranslation = { taskId, _, to -> restartedTranslation.complete(taskId to to) },
                 stopTranslation = {},
                 updatePipeline = restartedManager::updateSubtitlePipeline,
-                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                defaultEngine = { Engine.OnPhone(SpeechModel.NANO) },
                 durationMs = { 10_000L },
             )
             restartedCoordinator.start()

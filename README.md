@@ -50,7 +50,7 @@ before installing:
 | **Browse** | A built-in browser with tabs. What a page's players load is found and named, the main video first, each with its own Download; HLS and DASH streams are saved as MP4. Ads and trackers are blocked on the PC |
 | **Downloads** | Up to three at once, with pause, resume and retry; one that is interrupted carries on where it stopped |
 | **Library** | Everything saved, as a list or a grid, by day: videos, pictures, posts, sounds and ZIPs. Your own videos on the PC can join it, left where they are |
-| **Subtitles** | Made on your PC by whisper.cpp, on the graphics card where there is one, and nothing is uploaded; or, if you choose, by Groq, OpenAI or Gemini Transcribe with your key, or by your own Whisper server. Correct a line's words, or move the lines to where they are said |
+| **Subtitles** | Made on your PC with Cohere Transcribe or Whisper, on the graphics card where there is one, and nothing is uploaded; or, if you choose, by Groq, OpenAI or Gemini Transcribe with your key, or by your own Whisper server. Correct a line's words, or move the lines to where they are said |
 | **Translate** | With your own AI model (OpenAI, Anthropic, Gemini, Mistral, Groq, OpenRouter, or Ollama and LM Studio on the PC). Two languages on screen at once, each with its own colour, size and font |
 | **Highlights** | Your AI model finds the moments that stand on their own; they are marked on the seek bar and become clips in one click |
 | **Clips** | Pick lines in the transcript or drag across a timeline of picture, words, sound and chapters. A clip's edges snap to the words |
@@ -150,7 +150,7 @@ desktop/
 ├── core/          Chaya for Windows' work in plain Rust: links, downloads, streams, subtitles, clips, export
 ├── app/           the Tauri app: the window (ui/) and its commands (src-tauri/)
 ├── design/        the Windows design system: tokens, components, motion, the mark
-└── engine/        puts together the engine, ffmpeg and whisper.cpp the installer carries
+└── engine/        puts together the engine, ffmpeg and the speech programs the installer carries
 docs/promo/        the source of the film above, rendered from the real window
 ```
 
@@ -169,15 +169,21 @@ What Chaya carries from others keeps its own licence, and its licence travels wi
   their source is at those addresses. Chaya's code is MIT, which the GPL-2.0 allows alongside it; an app or
   installer that includes gallery-dl is shared on the GPL-2.0's terms for that part.
 - On Windows, [FFmpeg](https://ffmpeg.org/) (LGPL-2.1) with FreeType, FriBidi, HarfBuzz and libass,
-  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT),
+  [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
   (MIT), each built from its pinned release by the scripts in `desktop/engine/`, with its licence and the way to its
   source in the installer's `engine/licenses/`; and [Python](https://www.python.org/) (PSF) as WebAssembly with
   [Wasmtime](https://wasmtime.dev/) (Apache 2.0), which search plugins run in.
-- On Android, [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0), built unmodified from its pinned commit,
+- On Android, transcribe.cpp as above, and [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0), built unmodified from its pinned commit,
   which makes subtitles with models the app fetches when they are first used (Apache 2.0; its voice detector is
   [Silero VAD](https://github.com/snakers4/silero-vad), MIT); [libtorrent](https://libtorrent.org/) (BSD) through
   [libtorrent4j](https://github.com/aldenml/libtorrent4j) (MIT), which downloads torrents, and
   [Pyodide](https://github.com/pyodide/pyodide) (MPL-2.0), shipped unmodified, which search plugins run in.
+- The speech models are not in the apps; each is fetched, unmodified, when it is first used:
+  [Cohere Transcribe 2.0 and its Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (Apache 2.0),
+  [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) by Moondream, trained further from NVIDIA's Parakeet
+  TDT 0.6B v3 (both [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), each as
+  [handy-computer](https://huggingface.co/handy-computer) packs it smaller, and OpenAI's Whisper large-v3-turbo (MIT).
 - The ad lists in `app/src/main/assets/adblock/` are [EasyList and EasyPrivacy](https://easylist.to/), by The
   EasyList authors, used under the
   [Creative Commons Attribution-ShareAlike 3.0](https://creativecommons.org/licenses/by-sa/3.0/) licence.

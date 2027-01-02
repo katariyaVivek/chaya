@@ -78,7 +78,7 @@ sealed class Making {
 }
 
 /**
- * *Make subtitles*: a saved video with none listened to on the phone (whisper.cpp, Parakeet or TinyASR) or by a service with the
+ * *Make subtitles*: a saved video with none listened to on the phone (Cohere Transcribe, Parakeet or TinyASR) or by a service with the
  * person's key, its words cut into short lines ([SpeechLines]) and kept as the video's subtitles, so the player, the
  * transcript, the Library's search, translation and highlights all have them. A model is fetched the first time.
  *
@@ -92,11 +92,12 @@ class SpeechJobs(
     private val models: SpeechModels,
     /** Decodes download [Long]'s sound into 16 kHz pieces for the callback (with each piece's start, ms); false without sound. */
     private val decode: (Long, (FloatArray, Long) -> Unit) -> Boolean,
-    /** whisper.cpp: the JSON it writes for a piece, or null. */
-    private val listen: (File, SpeechModel, FloatArray, String?, Whisper.Listener) -> String?,
-    /** Parakeet (sherpa-onnx): what it heard in a piece, with the model's folder, hearing how far in percent and asking whether to stop; or null. */
-    private val listenParakeet: (File, FloatArray, (Int) -> Unit, () -> Boolean) -> Transcript? = { _, _, _, _ -> null },
-    /** TinyASR: as [listenParakeet], in the language chosen. */
+    /**
+     * transcribe.cpp: what it heard in a piece, with the model's file, in a language it is told or the one it detects,
+     * hearing how far in percent and asking whether to stop; or null.
+     */
+    private val listen: (File, FloatArray, String?, (Int) -> Unit, () -> Boolean) -> Transcript? = { _, _, _, _, _ -> null },
+    /** TinyASR: as [listen], with the model's folder, in the language chosen. */
     private val listenTinyAsr: (File, String, FloatArray, (Int) -> Unit, () -> Boolean) -> Transcript? = { _, _, _, _, _ -> null },
     /** A service: what it heard in a piece (sent with the person's key), or why not. Blocking, as [listen] is. */
     private val listenCloud: (CloudSpeech, FloatArray, String?) -> CloudHeard = { _, _, _ -> CloudHeard.Failed("No service is set up.") },
@@ -104,7 +105,7 @@ class SpeechJobs(
     private val keep: (Long, String, List<SubtitleLine>) -> Boolean,
     /** Keeps per-word timestamps beside download [Long]'s subtitles when transcription heard them. */
     private val keepWords: (Long, List<SubtitleWord>) -> Boolean = { _, _ -> true },
-    /** Ends whisper.cpp's listening under way. */
+    /** Ends transcribe.cpp's listening under way. */
     private val stopListening: () -> Unit = {},
     /** Ends the upload or answer under way from a service. */
     private val stopCloud: () -> Unit = {},
@@ -230,8 +231,7 @@ class SpeechJobs(
                             set(run, Making.Listening(((done * 100L + percent) / pieces).toInt().coerceIn(0, 99), service))
                         }
                         when (engine.model.engine) {
-                            SpeechEngine.WHISPER -> listen(file!!, engine.model, even, language) { hearing(it) }?.let(Transcript::parse)
-                            SpeechEngine.PARAKEET -> listenParakeet(file!!, even, hearing, ::stopped)
+                            SpeechEngine.TRANSCRIBE -> listen(file!!, even, language?.takeIf(engine.model::canBeTold), hearing, ::stopped)
                             SpeechEngine.TINYASR -> engine.language?.let { listenTinyAsr(file!!, it, even, hearing, ::stopped) }
                         }
                     }
@@ -262,7 +262,7 @@ class SpeechJobs(
             }
             ended = when {
                 !hasSound -> Making.Failed("This video has no sound to listen to.")
-                failed && lines.isEmpty() -> Making.Failed("Chaya couldn't listen to this video. The phone may be short of memory: try the Tiny model.")
+                failed && lines.isEmpty() -> Making.Failed("Chaya couldn't listen to this video. The phone may be short of memory: close other apps, or try a smaller model.")
                 lines.isEmpty() -> Making.Failed("Nothing was said that Chaya could hear.")
                 !keep(id, Subtitles.fileLanguage(said.language) ?: "und", lines) -> Making.Failed("Chaya couldn't keep the subtitles.")
                 else -> Making.Idle.also {

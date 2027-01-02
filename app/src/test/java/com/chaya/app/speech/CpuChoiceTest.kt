@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Which whisper.cpp build and how many threads, from what phones report. */
+/** Which transcribe.cpp build and how many threads, from what phones report. */
 class CpuChoiceTest {
     /** /proc/cpuinfo's Features line on a Cortex-A55 or A78 (a Dimensity 900, a Snapdragon 8 Gen 1). */
     private val v82 = "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp"

@@ -15,9 +15,9 @@ import kotlin.math.roundToLong
 
 /**
  * TinyASR (`src/main/cpp/chaya_tinyasr.c`): small, quick models that each hear a few languages, one of which the person
- * chooses, so a 34 MB model does for Hindi, Persian or Thai, which Parakeet doesn't know and Whisper Base mishears. It
+ * chooses, so a 34 MB model does for Hindi, Persian or Thai, which neither Cohere Transcribe nor Parakeet knows. It
  * goes quiet for stretches of speech that mixes two languages, so those are heard again ([SecondLook]). Its words come
- * with their times, which [SpeechLines] cuts into lines as it does whisper.cpp's. One at a time.
+ * with their times, which [SpeechLines] cuts into lines as it does the others'. One at a time.
  */
 object TinyAsr {
     /** How much is fed at a time: it can be stopped, and says how far it is, this often. */

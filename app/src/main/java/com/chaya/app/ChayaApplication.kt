@@ -140,7 +140,7 @@ class ChayaApplication : Application() {
         )
     }
 
-    /** whisper.cpp's models, fetched once from Hugging Face and checked against their pinned sums. */
+    /** The speech models, fetched once from Hugging Face and checked against their pinned sums. */
     val speechModels: com.chaya.app.speech.SpeechModels by lazy { com.chaya.app.speech.SpeechModels(File(filesDir, "speech")) }
     /** Subtitles made by a service with the person's own key, when they choose it. */
     val cloudListener: com.chaya.app.speech.CloudListener by lazy { com.chaya.app.speech.CloudListener() }
@@ -162,18 +162,15 @@ class ChayaApplication : Application() {
                 sound?.finish()
                 decoded
             },
-            listen = { file, model, samples, language, listener ->
-                com.chaya.app.speech.Whisper.transcribe(file, model.dtw, samples, language, listener)
+            listen = { file, samples, language, heard, stopped ->
+                com.chaya.app.speech.Transcriber.transcribe(file, samples, com.chaya.app.speech.CpuChoice.threads(), language, heard, stopped)
             },
             keep = { id, language, lines -> subtitles.write(id, "$id.$language.srt", com.chaya.app.subtitles.Subtitles.toSrt(lines)) },
             keepWords = { id, words -> subtitles.saveWords(id, words) },
-            stopListening = com.chaya.app.speech.Whisper::stop,
+            stopListening = com.chaya.app.speech.Transcriber::stop,
             stopCloud = { cloudListener.cancel() },
-            listenParakeet = { folder, samples, heard, stopped ->
-                com.chaya.app.speech.Parakeet.transcribe(folder, samples, com.chaya.app.speech.Whisper.threads(), heard, stopped)
-            },
             listenTinyAsr = { folder, language, samples, heard, stopped ->
-                com.chaya.app.speech.TinyAsr.transcribe(folder, language, samples, com.chaya.app.speech.Whisper.threads(), heard, stopped)
+                com.chaya.app.speech.TinyAsr.transcribe(folder, language, samples, com.chaya.app.speech.CpuChoice.threads(), heard, stopped)
             },
             progress = com.chaya.app.speech.SpeechProgress(File(filesDir, "subtitles")),
             // Kept running in the background while it works, with a notification and Stop
@@ -183,7 +180,7 @@ class ChayaApplication : Application() {
                 com.chaya.app.speech.SpeechService.finished(this, id, task?.title ?: task?.fileName ?: "Subtitles", ended)
             },
             done = {
-                com.chaya.app.speech.Parakeet.release()
+                com.chaya.app.speech.Transcriber.release()
                 com.chaya.app.speech.TinyAsr.release()
             },
             listenCloud = listen@{ speech, samples, language ->
@@ -291,6 +288,7 @@ class ChayaApplication : Application() {
         // speech/AI clients on cold start when unused).
         appScope.launch {
             WebViewSignIn.clearStaleCookieFiles(cacheDir)
+            speechModels.deleteRetired()
             downloadManager.restore()
             downloadManager.downloads.first { tasks ->
                 tasks.any { it.subtitlePipeline?.isInFlight == true }

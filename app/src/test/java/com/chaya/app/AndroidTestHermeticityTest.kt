@@ -8,7 +8,7 @@ import org.junit.Test
  * Keeps default on-device tests (`app/src/androidTest`) hermetic:
  * - No non-`@LiveNetwork` test may silently skip via `Assume.assumeNoException`.
  * - No non-`@LiveNetwork` test may contain hardcoded external `http://` or `https://` URLs.
- * - Speech on-device tests must clean up their model and sample files in `@After`, and release Parakeet in `finally` and
+ * - Speech on-device tests must clean up their model and sample files in `@After`, and release the model in `finally` and
  *   TinyASR in `@After`.
  */
 class AndroidTestHermeticityTest {
@@ -122,15 +122,12 @@ class AndroidTestHermeticityTest {
     }
 
     @Test
-    fun `speech on-device tests clean up downloaded models and sample audio in After and release Parakeet in finally`() {
-        val parakeet = File("src/androidTest/java/com/chaya/app/speech/ParakeetOnDeviceTest.kt").readText()
-        val whisper = File("src/androidTest/java/com/chaya/app/speech/WhisperOnDeviceTest.kt").readText()
-
+    fun `speech on-device tests clean up downloaded models and sample audio in After and let the model go`() {
+        val transcriber = File("src/androidTest/java/com/chaya/app/speech/TranscriberOnDeviceTest.kt").readText()
         val tinyAsr = File("src/androidTest/java/com/chaya/app/speech/TinyAsrOnDeviceTest.kt").readText()
 
         for ((name, source, sample) in listOf(
-            Triple("ParakeetOnDeviceTest", parakeet, "jfk.m4a"),
-            Triple("WhisperOnDeviceTest", whisper, "jfk.m4a"),
+            Triple("TranscriberOnDeviceTest", transcriber, "jfk.m4a"),
             Triple("TinyAsrOnDeviceTest", tinyAsr, "hindi.m4a"),
         )) {
             assertTrue("$name must declare @After cleanup", "@After" in source)
@@ -144,8 +141,8 @@ class AndroidTestHermeticityTest {
             )
         }
         assertTrue(
-            "ParakeetOnDeviceTest must release Parakeet in a finally block",
-            Regex("""finally\s*\{\s*Parakeet\.release\(\)\s*\}""").containsMatchIn(parakeet),
+            "TranscriberOnDeviceTest must release the model in a finally block",
+            Regex("""finally\s*\{\s*Transcriber\.release\(\)\s*\}""").containsMatchIn(transcriber),
         )
         assertTrue(
             "TinyAsrOnDeviceTest must release TinyASR in @After",

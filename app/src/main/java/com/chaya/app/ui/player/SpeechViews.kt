@@ -87,7 +87,7 @@ fun MakeSubtitlesCard(
     clouds: List<CloudSpeech> = emptyList(),
     /** The person's own service, named on the card by its host. */
     own: OwnSpeech = OwnSpeech(),
-    /** The models this phone can run (Parakeet needs sherpa-onnx's library), the first chosen until another is. */
+    /** The models this phone can run without a language chosen, the first chosen until another is. */
     models: List<SpeechModel> = SpeechModel.withoutLanguage,
     /** TinyASR, in the language it would listen in; null where it can't run. */
     tinyAsr: Engine.OnPhone? = null,
@@ -99,10 +99,10 @@ fun MakeSubtitlesCard(
     /** Opens Settings › AI model, where a key for a service that listens is saved. */
     onSetUp: () -> Unit = {},
 ) {
-    val first = Engine.OnPhone(models.firstOrNull() ?: SpeechModel.TINY)
+    val first = models.firstOrNull()?.let { Engine.OnPhone(it) } ?: tinyAsr ?: Engine.OnPhone(SpeechModel.NANO)
     var chosenKey by rememberSaveable { mutableStateOf(engineKey(first)) }
     val onPhone = models.map { Engine.OnPhone(it) }.toMutableList()
-    if (tinyAsr != null) onPhone.add(minOf(1, onPhone.size), tinyAsr) // after Parakeet, the most accurate
+    if (tinyAsr != null) onPhone.add(tinyAsr)
     val options = onPhone + clouds.map { Engine.Cloud(it) }
     val chosen = engineOf(chosenKey)?.takeIf { it in options } ?: first
     var choosingLanguage by rememberSaveable { mutableStateOf(false) }
