@@ -12,12 +12,29 @@ from urllib.parse import urljoin, urlparse, urlunparse
 
 from gallery_dl import exception as gdl_exception
 from yt_dlp import YoutubeDL
+from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.extractor.instagram import InstagramIE
 from yt_dlp.extractor.twitter import TwitterIE
 from yt_dlp.utils import GeoRestrictedError
 
 from . import jsc_provider  # noqa: F401  (importing registers the embedded JavaScript challenge solver)
 from . import posts
+
+_ytdlp_extract_subtitles = InfoExtractor.extract_subtitles
+
+
+def _soft_extract_subtitles(self, *args, **kwargs):
+    if not self.get_param('_chaya_soft_subtitles', False):
+        return _ytdlp_extract_subtitles(self, *args, **kwargs)
+    try:
+        return _ytdlp_extract_subtitles(self, *args, **kwargs)
+    except Exception:  # noqa: BLE001 - a failing or login-gated subtitle request must not fail the video lookup
+        return {}
+
+
+_soft_extract_subtitles._chaya_soft_subtitles = True
+if not getattr(InfoExtractor.extract_subtitles, '_chaya_soft_subtitles', False):
+    InfoExtractor.extract_subtitles = _soft_extract_subtitles
 
 # What the app needs to choose a quality and download it; everything else yt-dlp knows is left behind.
 _FORMAT_FIELDS = (
@@ -116,6 +133,9 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         options['js_runtimes'] = {'quickjs': {'path': js_runtime}}
     if referer:
         options['http_headers'] = {'Referer': referer}
+    if subtitles:
+        options['writesubtitles'] = True
+        options['_chaya_soft_subtitles'] = True
     instagram = _KeepingInstagramIE() if _is_instagram(url) else None
     twitter = _KeepingTwitterIE() if _is_x(url) else None
 
