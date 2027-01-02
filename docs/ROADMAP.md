@@ -142,6 +142,9 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   *Said in videos* sheet opens a full-screen Stage Night clipped playlist reel in one Media3 `ExoPlayer`, interleaved
   across videos, trimmed to per-word timestamps (with 200 ms padding) when saved or subtitle line bounds otherwise,
   with swipe navigation and tap-to-open-full-video. Exporting the reel as an MP4 supercut is not yet supported.
+- **Smaller Android APK with on-demand torrent engine.** Done: native libraries are compressed in the APK and
+  `libtorrent4j`'s native library is fetched once (~6 MB, verified by pinned SHA-256) through a shared `parts/`
+  module the first time a torrent is saved or resumed, cutting the `arm64-v8a` APK under 40 MB with a CI size cap.
 - **TinyASR for subtitles, on the phone** ([#512](https://github.com/katariyaVivek/chaya/pull/512)). Done: *Make
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
   English in it among them. Next: try it on real phones (speed, battery), and on Windows.
@@ -157,6 +160,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live
   clip* side sheet for *Last 30 seconds*, *Last 2 minutes*, and *All available*. Segments are fetched oldest-first
   so fast-moving sliding windows drop as little as possible, and any already-evicted segments are skipped honestly.
+- **Faster subtitles on the phone, that carry on.** Done: Cohere Nano and Parakeet Ultra use ggml's ARM matrix code,
+  nearly twice as fast on an ARM server's cores (not yet timed on a phone). Making keeps what it heard every 20 to 30
+  seconds, and when Android closes Chaya it starts again by itself, or when Chaya is next opened; Diagnostics says why it
+  was closed.
 - **Single-row window frame, on Windows.** Done: replaced the sliding left sidebar and two-row browsing bar with one
   constant 48px top row across Home, Browse, and Library (mark, *Home* / *Browse* with tab count / *Library* with
   active downloads count, browsing history buttons, tabs where the shown tab is the editable address field, guaranteed

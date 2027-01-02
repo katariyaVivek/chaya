@@ -102,7 +102,7 @@ class SpeechServiceTest {
         val service = controller.get()
         try {
             val startResult = service.onStartCommand(Intent(app, SpeechService::class.java), 0, 1)
-            assertEquals(Service.START_NOT_STICKY, startResult)
+            assertEquals("started again if Android closes the app", Service.START_STICKY, startResult)
 
             val shadowService = shadowOf(service)
             assertEquals(2, shadowService.lastForegroundNotificationId)
@@ -153,7 +153,7 @@ class SpeechServiceTest {
     }
 
     @Test
-    fun `onTimeout stops all speech jobs, leaves foreground, and stops self`() {
+    fun `onTimeout pauses all speech jobs, to be carried on with, leaves foreground, and stops self`() {
         statesFlow.value = mapOf(1L to Making.Listening(percent = 60))
         val controller = Robolectric.buildService(SpeechService::class.java).create()
         val service = controller.get()
@@ -162,11 +162,36 @@ class SpeechServiceTest {
             testDispatcher.scheduler.runCurrent()
 
             service.onTimeout(1, 0)
-            verify(exactly = 1) { mockSpeech.stopAll() }
+            verify(exactly = 1) { mockSpeech.pauseAll() }
+            verify(exactly = 0) { mockSpeech.stopAll() }
             assertTrue(shadowOf(service).isForegroundStopped)
             assertTrue(shadowOf(service).isStoppedBySelf)
         } finally {
             controller.destroy()
+        }
+    }
+
+    @Test
+    fun `started again by Android, it carries on with what was being made before it looks whether to stop`() {
+        SpeechWanted.from(app).keep(Wanted(1, Engine.OnPhone(SpeechModel.NANO), 60_000))
+        every { mockSpeech.resume(any()) } answers { statesFlow.value = mapOf(1L to Making.Listening(percent = 30)) }
+        val controller = Robolectric.buildService(SpeechService::class.java).create()
+        val service = controller.get()
+        try {
+            service.onStartCommand(null, 0, 1)
+            assertNotNull("in front at once", shadowOf(service).lastForegroundNotification)
+            val until = System.currentTimeMillis() + 10_000
+            while (statesFlow.value.isEmpty() && System.currentTimeMillis() < until) {
+                testDispatcher.scheduler.runCurrent()
+                assertFalse("it doesn't stop before it has asked", shadowOf(service).isStoppedBySelf)
+                Thread.sleep(5)
+            }
+            testDispatcher.scheduler.runCurrent()
+            verify(exactly = 1) { mockSpeech.resume(any()) }
+            assertFalse(shadowOf(service).isStoppedBySelf)
+        } finally {
+            controller.destroy()
+            SpeechWanted.from(app).forget(1)
         }
     }
 

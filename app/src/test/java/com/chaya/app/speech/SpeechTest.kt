@@ -678,7 +678,7 @@ class SpeechTest {
                 },
                 listen = { _, _, language, heard, _ ->
                     languagesAsked += language
-                    heard(50)
+                    heard(Far(50))
                     jfk
                 },
                 keep = { id, language, lines -> kept += Triple(id, language, lines); true },

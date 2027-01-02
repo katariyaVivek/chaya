@@ -174,7 +174,7 @@ What Chaya carries from others keeps its own licence, and its licence travels wi
   (MIT), each built from its pinned release by the scripts in `desktop/engine/`, with its licence and the way to its
   source in the installer's `engine/licenses/`; and [Python](https://www.python.org/) (PSF) as WebAssembly with
   [Wasmtime](https://wasmtime.dev/) (Apache 2.0), which search plugins run in.
-- On Android, transcribe.cpp as above, and [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0), built unmodified from its pinned commit,
+- On Android, transcribe.cpp from the same commit, with the patch in `app/src/main/cpp/patches/`, and [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0), built unmodified from its pinned commit,
   which makes subtitles with models the app fetches when they are first used (Apache 2.0; its voice detector is
   [Silero VAD](https://github.com/snakers4/silero-vad), MIT); [libtorrent](https://libtorrent.org/) (BSD) through
   [libtorrent4j](https://github.com/aldenml/libtorrent4j) (MIT), which downloads torrents, and

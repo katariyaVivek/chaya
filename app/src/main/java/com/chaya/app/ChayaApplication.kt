@@ -15,6 +15,9 @@ import com.chaya.app.download.AndroidNetworkMonitor
 import com.chaya.app.download.CompletionNotices
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.NetworkMonitor
+import com.chaya.app.parts.LibtorrentPart
+import com.chaya.app.parts.LibtorrentPartProvider
+import com.chaya.app.parts.PinnedPartFetcher
 import com.chaya.app.platform.DeferredLinkResolver
 import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.EngineUpdater
@@ -27,6 +30,7 @@ import com.chaya.app.torrent.TorrentDownloader
 import com.chaya.app.ui.theme.ThemeSettings
 import com.chaya.app.update.AppUpdateChecker
 import com.chaya.app.update.AppUpdateState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -112,7 +116,7 @@ class ChayaApplication : Application() {
             translationStates = { translations.states },
             loadSubtitles = subtitles::load,
             awaitSubtitles = downloadManager::awaitSubtitles,
-            startSpeech = { id, engine, length -> speech.start(id, engine, length) },
+            startSpeech = { id, engine, length -> speech.carryOn(id, engine, length) },
             stopSpeech = { id -> speech.stop(id) },
             startTranslation = { id, title, to -> translations.start(id, title, to) },
             stopTranslation = { id -> translations.stop(id) },
@@ -142,8 +146,47 @@ class ChayaApplication : Application() {
 
     /** The speech models, fetched once from Hugging Face and checked against their pinned sums. */
     val speechModels: com.chaya.app.speech.SpeechModels by lazy { com.chaya.app.speech.SpeechModels(File(filesDir, "speech")) }
+
+    /** On-demand app parts (such as the torrent engine), fetched once over HTTPS and verified against pinned SHA-256 sums. */
+    val parts: PinnedPartFetcher by lazy { PinnedPartFetcher(File(filesDir, "parts")) }
     /** Subtitles made by a service with the person's own key, when they choose it. */
     val cloudListener: com.chaya.app.speech.CloudListener by lazy { com.chaya.app.speech.CloudListener() }
+    /** The videos whose subtitles were asked for and aren't made yet, to carry on with if Android closes the app. */
+    @VisibleForTesting
+    internal val speechWanted: com.chaya.app.speech.SpeechWanted by lazy { com.chaya.app.speech.SpeechWanted.from(this) }
+
+    /** The downloads are read, so what needs one can look it up. */
+    private val downloadsRestored = CompletableDeferred<Unit>()
+
+    /**
+     * Carries on with the subtitles that were being made when Android closed the app or stopped its background work. Asked
+     * each time Chaya comes to the front, and when Android starts [com.chaya.app.speech.SpeechService] again.
+     */
+    fun resumeSpeech(): Job = appScope.launch(Dispatchers.IO) {
+        // Anything left at the first asking was being made when the app last ended
+        val first = speechResumed.compareAndSet(false, true)
+        if (speechWanted.all().isEmpty()) return@launch
+        if (first) noteHowTheAppEnded()
+        downloadsRestored.await()
+        speech.resume { id -> downloadManager.downloads.value.any { it.id == id } && !subtitles.has(id) }
+    }
+
+    private val speechResumed = AtomicBoolean(false)
+
+    /** Why Android ended the app in the middle of making subtitles, in Diagnostics: only the phone knows (Android 11 on). */
+    private fun noteHowTheAppEnded() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val last = runCatching {
+            getSystemService(android.app.ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()
+        }.getOrNull() ?: return
+        eventLog.record(
+            com.chaya.app.diagnostics.ChayaEvent.CaughtException(
+                "Chaya was closed while making subtitles",
+                "reason ${last.reason}, ${last.description ?: "no description"}, ${last.rss / 1024} MB",
+            ),
+        )
+    }
+
     /** *Make subtitles*: a video listened to on the phone, its lines kept as its subtitles. */
     val speech: com.chaya.app.speech.SpeechJobs by lazy {
         com.chaya.app.speech.SpeechJobs(
@@ -173,6 +216,7 @@ class ChayaApplication : Application() {
                 com.chaya.app.speech.TinyAsr.transcribe(folder, language, samples, com.chaya.app.speech.CpuChoice.threads(), heard, stopped)
             },
             progress = com.chaya.app.speech.SpeechProgress(File(filesDir, "subtitles")),
+            wanted = speechWanted,
             // Kept running in the background while it works, with a notification and Stop
             onBusy = { com.chaya.app.speech.SpeechService.start(this) },
             onFinished = { id, ended ->
@@ -271,13 +315,23 @@ class ChayaApplication : Application() {
         LeakWatching.install(this)
         CrashReporter.install(this, eventLog)
         val dao = database.downloadDao()
+        val torrentPart = if (TorrentDownloader.runsOn()) {
+            LibtorrentPart.forAbis()?.let { LibtorrentPartProvider(parts, it) }
+        } else {
+            null
+        }
         downloadManager = DownloadManager(
             this, dao, eventLog = eventLog,
             archiveLister = ProfileLister(platformEngine, WebViewSignIn(this)),
             subtitles = subtitles,
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
             networkMonitor = networkMonitor,
-            torrents = if (TorrentDownloader.runsOn()) LibtorrentDownloader() else null,
+            torrents = if (TorrentDownloader.runsOn()) {
+                LibtorrentDownloader(prepareNative = torrentPart?.let { provider -> { provider.ensureReady() } })
+            } else {
+                null
+            },
+            torrentPart = torrentPart,
             deferredResolver = DeferredLinkResolver(platformEngine),
         )
         // Read any cached Android update off the main thread so a known update shows straight away.
@@ -289,6 +343,7 @@ class ChayaApplication : Application() {
         appScope.launch {
             WebViewSignIn.clearStaleCookieFiles(cacheDir)
             downloadManager.restore()
+            downloadsRestored.complete(Unit)
             speechModels.deleteRetired()
             downloadManager.downloads.first { tasks ->
                 tasks.any { it.subtitlePipeline?.isInFlight == true }

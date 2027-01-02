@@ -55,7 +55,7 @@ class TranscriberOnDeviceTest {
         var heard = 0
         val transcript = try {
             assertNull("stopped before it starts", Transcriber.transcribe(file, samples, threads, language, heard = {}, stopped = { true }))
-            Transcriber.transcribe(file, samples, threads, language, heard = { heard = it })
+            Transcriber.transcribe(file, samples, threads, language, heard = { heard = it.percent })
         } finally {
             Transcriber.release()
         }

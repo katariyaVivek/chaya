@@ -67,7 +67,7 @@ class TranscriberTest {
         val rate = Sound16k.RATE
         val windows = mutableListOf<IntRange>()
         val far = mutableListOf<Int>()
-        val transcript = Transcriber.listen(FloatArray(50 * rate) { 0.1f }, null, { far += it }, { false }) { range ->
+        val transcript = Transcriber.listen(FloatArray(50 * rate) { 0.1f }, null, { far += it.percent }, { false }) { range ->
             windows += range
             val said = if (windows.size == 1) "And so my friends," else "this is the end."
             Transcriber.Heard(said, words(*said.split(' ').toTypedArray()), stuck = false)
@@ -254,7 +254,7 @@ class TranscriberTest {
                 decode = { _, onPiece -> onPiece(FloatArray(16_000), 0); true },
                 listen = { model, _, _, heard, _ ->
                     files += model
-                    heard(100)
+                    heard(Far(100))
                     val words = words("Я", "не", "знаю,", "что", "это", "было.")
                     Transcript(LanguageGuess.of(words.joinToString(" ") { it.text }), listOf(Segment(0, 2_200, "Я не знаю, что это было.", words)))
                 },

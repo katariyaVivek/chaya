@@ -453,7 +453,10 @@ faster than APKs ship, so the app fetches newer releases itself.
 
 transcribe.cpp, built by CMake from the commit Windows uses, with `chaya_transcribe.c` as its bridge, twice for arm64: a
 baseline (`chaya_transcribe`) and one for ARMv8.2 cores with half precision and dot products (`chaya_transcribe_fp16`,
-several times faster), chosen by `/proc/cpuinfo` and run on the fast cores (`CpuChoice`). `Transcriber` runs Cohere
+several times faster), chosen by `/proc/cpuinfo` and run on the fast cores (`CpuChoice`). One patch
+(`patches/transcribe-fast-weights.patch`) lays the weights out for ggml's ARM matrix code, which transcribe.cpp doesn't
+ask for, and lets lengths and row counts that aren't a multiple of four use the quick code: on four Neoverse N2 cores 28 s
+of speech went from 2.5 to 1.4 s with Cohere Nano and from 3.2 to 1.8 s with Parakeet. `speech-arm.yml` checks it on ARM. `Transcriber` runs Cohere
 Transcribe Nano (`SpeechModel.NANO`, fourteen languages, the first choice) and Parakeet Ultra (`SpeechModel.PARAKEET`, 25
 European languages) with it: each piece is cut into windows of 20 to 30 s at their quietest moment; one the model got
 stuck on, saying the same thing until it ran out of room, is heard again in halves; the words come with their times and
@@ -484,9 +487,14 @@ shown up to where the next starts so it keeps its punctuation, a segment to each
 `Transcript`, so the same `SpeechLines` cut it). `SpeechJobs` runs in the app's scope in two lanes (`Lane`): one video on the phone and one sent
 to a service at the same time, others waiting their turn (`Making`: `Idle`, `Waiting`, `Fetching`, `Listening`,
 `Failed`; `isWorking`). While any works, `SpeechService` (a data-sync foreground service with a partial wake lock) keeps
-the app running with a notification (`SpeechNotice`) and *Stop*. After each piece what was heard is kept as a `Partial`
-(`SpeechProgress`, `<id>.partial.json` beside the subtitles), so making that was stopped, refused, or ended with the
-app carries on from the next piece with the same engine. *Stop* says `Idle` at once and ends the engine under way:
+the app running with a notification (`SpeechNotice`) and *Stop*. After each piece, and after each window of Cohere
+Transcribe's or Parakeet's, what was heard is kept as a `Partial` (`SpeechProgress`, `<id>.partial.json` beside the
+subtitles), so making that was stopped, refused, or ended with the app carries on from there with the same engine. What was
+asked for is kept in `SpeechWanted` until it is made, fails or is stopped by the person. When Android closes the app in the
+middle, or ends its background work (`pauseAll`), `SpeechJobs.resume` starts it again: when Chaya comes to the front
+(`MainActivity.onStart`), or when Android restarts the service, which is sticky. One started again three times with nothing
+more heard is given up, so a model the phone has no room for can't close the app for ever. Why Android closed it goes to
+Diagnostics. *Stop* says `Idle` at once and ends the engine under way:
 `Transcriber.stop`, TinyASR between seconds, `CloudListener.cancel`. The sound decoded by `ClipMedia.decodePcm` into `Sound16k`'s five-minute pieces, each heard
 and shifted to its place, and the lines written as the video's SRT through `SubtitleStore.write`.
 

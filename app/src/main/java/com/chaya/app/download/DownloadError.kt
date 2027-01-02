@@ -101,6 +101,9 @@ sealed class DownloadError(
             if (throwable is DeferredLookupException) {
                 return Listing(throwable.message ?: "Couldn't look up this video", throwable.retryable)
             }
+            if (throwable is com.chaya.app.parts.PartFetchException) {
+                return Listing(throwable.message ?: "Couldn't get what torrents need — try again", throwable.retryable)
+            }
             // A stream's refusal comes from Media3 as "Response code: 403", somewhere in the cause chain.
             responseCodeIn(throwable)?.let { return HttpStatus(it) }
             httpStatusPattern.find(throwable.message ?: "")?.let { match ->

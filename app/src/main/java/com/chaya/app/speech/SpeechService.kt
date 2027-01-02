@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.chaya.app.ChayaApplication
+import com.chaya.app.diagnostics.ChayaEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +27,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Keeps Chaya running while it makes subtitles, so the person can leave the app: a notification saying how far, with
- * *Stop*, and the processor kept awake (the screen may go off). Stops itself when no video is being made.
+ * *Stop*, and the processor kept awake (the screen may go off). Stops itself when no video is being made. If Android closes
+ * the app all the same, it starts this service again when it can, and making carries on from where it was.
  */
 class SpeechService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -46,7 +48,14 @@ class SpeechService : Service() {
         val app = application as ChayaApplication
         if (intent?.action == ACTION_STOP) app.speech.stopAll()
         // At once: startForegroundService gives a few seconds before the system ends the app.
-        startForeground(NOTIFICATION_ID, progress(app, app.speech.states.value))
+        try {
+            startForeground(NOTIFICATION_ID, progress(app, app.speech.states.value))
+        } catch (e: IllegalStateException) {
+            // Android refuses it from the background, or its hours for the day are used up (ForegroundServiceStartNotAllowed)
+            app.eventLog.record(ChayaEvent.CaughtException("SpeechService", e.message))
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (awake == null) {
             awake = (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chaya:subtitles")
@@ -57,6 +66,8 @@ class SpeechService : Service() {
         }
         if (watching?.isActive != true) {
             watching = scope.launch {
+                // No intent: Android closed the app and has started this again. What it was making comes first.
+                if (intent == null) app.resumeSpeech().join()
                 app.speech.states.collectLatest { states ->
                     if (states.values.any { it.isWorking }) {
                         safeNotify(NOTIFICATION_ID, progress(app, states))
@@ -67,12 +78,12 @@ class SpeechService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
-    /** Android 15 ends a data-sync service after six hours a day: what was heard is kept, to carry on from. */
+    /** Android 15 ends a data-sync service after six hours a day: what was heard is kept, to carry on from when Chaya is next opened. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        (application as ChayaApplication).speech.stopAll()
+        (application as ChayaApplication).speech.pauseAll()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -129,6 +140,7 @@ class SpeechService : Service() {
         /** Keeps the app running while subtitles are made: from the person's tap, so the app is in front. */
         fun start(context: Context) {
             runCatching { ContextCompat.startForegroundService(context, Intent(context, SpeechService::class.java)) }
+                .onFailure { (context.applicationContext as? ChayaApplication)?.eventLog?.record(ChayaEvent.CaughtException("SpeechService", it.message)) }
         }
 
         /** A video's subtitles are made, or could not be: said when the person may be elsewhere. */

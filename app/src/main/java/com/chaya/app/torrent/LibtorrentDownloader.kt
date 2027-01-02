@@ -52,6 +52,7 @@ import java.util.concurrent.ConcurrentHashMap
 class LibtorrentDownloader(
     private val openInternet: Boolean = true,
     private val lookEveryMillis: Long = 500,
+    private val prepareNative: (suspend () -> File)? = null,
 ) : TorrentDownloader {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
@@ -101,6 +102,10 @@ class LibtorrentDownloader(
 
     private suspend fun fetch(magnet: String, folder: File, listener: TorrentDownloader.Listener) {
         try {
+            prepareNative?.invoke()?.let { file ->
+                file.setReadOnly()
+                System.setProperty("libtorrent4j.jni.path", file.absolutePath)
+            }
             val session = open()
             try {
                 turns.getOrPut(TorrentLink.idOf(magnet).orEmpty(), ::Mutex).withLock { download(session, magnet, folder, listener) }

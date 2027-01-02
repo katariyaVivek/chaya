@@ -43,4 +43,7 @@ sealed interface DownloadStep {
 
     /** A torrent arriving from [people] who share it. */
     data class FromPeople(val people: Int) : DownloadStep
+
+    /** Fetching an on-demand app part ([label], e.g. "what torrents need") before starting. */
+    data class GettingPart(val label: String, val downloadedBytes: Long, val totalBytes: Long) : DownloadStep
 }

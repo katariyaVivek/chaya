@@ -10,7 +10,7 @@
 - Python 3.13 on the `PATH`. Chaquopy uses it at build time to install yt-dlp into the app.
 - The Android NDK and CMake 3.22.1 (`sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"`; GitHub's runners have them, and
   the Android Gradle plugin fetches what is missing), and `git`: the build fetches transcribe.cpp at the commit
-  `app/src/main/cpp/CMakeLists.txt` pins, for *Make subtitles*. The first build compiles it (a few minutes).
+  `app/src/main/cpp/CMakeLists.txt` pins and applies the patch in `app/src/main/cpp/patches/`, for *Make subtitles*. The first build compiles it (a few minutes).
 - Rust (1.85 or newer) with its Android targets (`rustup target add aarch64-linux-android x86_64-linux-android`), for
   TinyASR: the build fetches its source at the commit `app/src/main/cpp/tinyasr.cmake` pins, and stops with that
   command when a target is missing. Only an APK needs it; the unit tests and Lint don't.
@@ -96,6 +96,7 @@ curl -o app/src/main/assets/adblock/easyprivacy.txt https://easylist.to/easylist
 | `engine.yml` | PRs touching the Python engine | pytest with the versions pinned in `app/build.gradle.kts` (`enginePackages`) |
 | `device-tests.yml` | `ui-check` label on a PR, or manual | `connectedDebugAndroidTest` in a cloud emulator |
 | `emulator-check.yml` | `ui-check` label on a PR, or manual | `walkthrough.py` drives the debug build and, beside it, the release build (R8-shrunk, debug-signed), including a link looked up by the engine; screenshots, screen text and logs are uploaded as `emulator-evidence-debug` and `-release`. If the emulator itself stops answering (adb refused, no app crash), the walkthrough leaves `evidence/emulator-gone` and the job walks through once more on a fresh emulator, keeping the first walk's evidence as `evidence-first-walk/`; any other failure fails at once |
+| `speech-arm.yml` | PRs touching `app/src/main/cpp/`, or manual | on an ARM machine: the patched matrix products against plain sums, and Cohere Transcribe Nano hearing the same words with the ARM weight layout as without, with how long each took |
 | `desktop.yml` | PRs touching `desktop/`, pushes to `main`, or `windows-v*` tags | Chaya for Windows: `chaya-core` tests, packaging tests, format/clippy checks, and window tests (`node --test`) on Linux, plus lint, tests and the NSIS installer on Windows (`chaya-windows-installer`) and the Windows tour. Publishing (`windows-test` on PRs, `windows-preview` on `main`, and `windows-v*` releases) waits for all three (`core`, `windows`, and `tour`) to pass |
 | `desktop-design.yml` | PRs touching `desktop/design/` | the desktop design system's tests (`npm test`) |
 | `verify.yml` | PRs touching `scripts/` or a workflow | the verification kit's own tests (`scripts/tests`), including that its path rules still match the workflows' |

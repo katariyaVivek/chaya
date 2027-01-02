@@ -757,6 +757,7 @@ def test_exit_code_returns_zero_when_all_local_invariants_pass_and_live_network_
     # restored-tab
     {'step': 'restored-tab', 'answers': False},
     {'step': 'restored-tab', 'answers': None},
+    {'step': 'restored-tab', 'answers': True, 'page_gap': 168},
     # translated
     {'step': 'translated', 'file': False, 'subtitles': 'English\nFrench'},
     {'step': 'translated', 'file': True, 'subtitles': 'English'},
