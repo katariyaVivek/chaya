@@ -676,9 +676,38 @@ fn show_tab(host: &impl BrowserHost, id: u64) -> Result<(), String> {
             }
             host.show_page(id);
         }
-    } else if let Err(error) = host.make_page(id, &url, bounds) {
-        update_tab(host, id, |t| t.opened = false);
-        return Err(error);
+    } else {
+        if let Err(error) = host.make_page(id, &url, bounds) {
+            update_tab(host, id, |t| t.opened = false);
+            return Err(error);
+        }
+        // `make_page` runs without the lock: bounds may have changed (the sidebar sliding to the rail) or the
+        // tab may have been closed or left while the webview was being created.
+        let (still_open, still_active, latest_bounds, fullscreen) = {
+            let inner = host.tabs();
+            (
+                inner.tabs.iter().any(|t| t.id == id),
+                inner.active == Some(id),
+                inner.bounds,
+                inner.fullscreen.as_ref().map(|f| f.tab),
+            )
+        };
+        if !still_open {
+            host.close_page(id);
+            return Ok(());
+        }
+        if !still_active {
+            host.hide_page(id);
+            return Ok(());
+        }
+        let window = (fullscreen == Some(id)).then(|| host.window_bounds()).flatten();
+        let target = match latest_bounds {
+            Some(latest) => Some(page_bounds(id, fullscreen, latest, window)),
+            None => window,
+        };
+        if let Some(target) = target.filter(|target| Some(*target) != bounds) {
+            host.place_page(id, target);
+        }
     }
     tabs_changed(host);
     Ok(())
@@ -1752,12 +1781,15 @@ mod tests {
         Ask { id: u64, call: String },
     }
 
+    type MakePageHook = Box<dyn FnOnce(&FakeBrowserHost, u64) + Send>;
+
     struct FakeBrowserHost {
         tabs: Mutex<TabsInner>,
         blocker: Arc<AdBlocker>,
         pages: Mutex<HashSet<u64>>,
         page_urls: Mutex<HashMap<u64, String>>,
         make_page_error: Mutex<Option<String>>,
+        on_make_page: Mutex<Option<MakePageHook>>,
         navigate_error: Mutex<Option<String>>,
         eval_error: Mutex<Option<String>>,
         reload_error: Mutex<Option<String>>,
@@ -1799,6 +1831,7 @@ mod tests {
                 pages: Mutex::new(HashSet::new()),
                 page_urls: Mutex::new(HashMap::new()),
                 make_page_error: Mutex::new(None),
+                on_make_page: Mutex::new(None),
                 navigate_error: Mutex::new(None),
                 eval_error: Mutex::new(None),
                 reload_error: Mutex::new(None),
@@ -1953,6 +1986,10 @@ mod tests {
 
         fn make_page(&self, id: u64, url: &str, bounds: Option<Bounds>) -> Result<(), String> {
             crate::lock(&self.webview_calls).push(WebviewCall::Make { id, url: url.to_string(), bounds });
+            let hook = crate::lock(&self.on_make_page).take();
+            if let Some(hook) = hook {
+                hook(self, id);
+            }
             if let Some(err) = crate::lock(&self.make_page_error).clone() {
                 return Err(err);
             }
@@ -2873,5 +2910,230 @@ mod tests {
         .err()
         .expect("unseen URL must fail");
         assert!(save_err.contains("no longer on the page"), "got: {save_err}");
+    }
+
+    #[test]
+    fn kept_tab_shown_is_placed_at_newer_bounds_received_during_make_page() {
+        let dir = TestDir::new("kept-tab-bounds-race");
+        let blocker = test_blocker(&dir, &[]);
+        let store = dir.0.join("tabs.json");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&vec![Kept { url: "https://example.com/kept".into(), title: "Kept".into() }]).unwrap(),
+        )
+        .unwrap();
+        let host = FakeBrowserHost::with_tabs(&dir, Tabs::open(store, &blocker), blocker);
+        let stale = Bounds { x: 232.0, y: 96.0, width: 1048.0, height: 700.0 };
+        let settled = Bounds { x: 64.0, y: 96.0, width: 1216.0, height: 700.0 };
+
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, _| {
+            place_page_with(host, settled);
+        }));
+
+        switch_tab_with(&host, 1, stale).unwrap();
+
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Make { id: 1, url: "https://example.com/kept".into(), bounds: Some(stale) },
+                WebviewCall::Place { id: 1, bounds: settled },
+            ]
+        );
+    }
+
+    #[test]
+    fn new_tab_from_open_page_is_placed_at_newer_bounds_received_during_make_page() {
+        let dir = TestDir::new("open-page-bounds-race");
+        let host = FakeBrowserHost::new(&dir);
+        let stale = Bounds { x: 232.0, y: 96.0, width: 1048.0, height: 700.0 };
+        let settled = Bounds { x: 64.0, y: 96.0, width: 1216.0, height: 700.0 };
+
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, _| {
+            place_page_with(host, settled);
+        }));
+
+        open_page_with(&host, "https://example.com/new".into(), stale, None, Some(true)).unwrap();
+
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Make { id: 1, url: "https://example.com/new".into(), bounds: Some(stale) },
+                WebviewCall::Place { id: 1, bounds: settled },
+            ]
+        );
+    }
+
+    #[test]
+    fn neighbor_tab_shown_by_close_tab_is_placed_at_newer_bounds_received_during_make_page() {
+        let dir = TestDir::new("close-tab-bounds-race");
+        let blocker = test_blocker(&dir, &[]);
+        let store = dir.0.join("tabs.json");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&vec![
+                Kept { url: "https://example.com/one".into(), title: "One".into() },
+                Kept { url: "https://example.com/two".into(), title: "Two".into() },
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let host = FakeBrowserHost::with_tabs(&dir, Tabs::open(store, &blocker), blocker);
+        let initial = Bounds { x: 232.0, y: 96.0, width: 1048.0, height: 700.0 };
+        let settled = Bounds { x: 64.0, y: 96.0, width: 1216.0, height: 700.0 };
+
+        switch_tab_with(&host, 1, initial).unwrap();
+        host.take_webview_calls();
+
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, _| {
+            place_page_with(host, settled);
+        }));
+
+        close_tab_with(&host, 1).unwrap();
+
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Close(1),
+                WebviewCall::Make { id: 2, url: "https://example.com/two".into(), bounds: Some(initial) },
+                WebviewCall::Place { id: 2, bounds: settled },
+            ]
+        );
+    }
+
+    #[test]
+    fn popup_window_tab_is_placed_at_newer_bounds_received_during_make_page() {
+        let dir = TestDir::new("popup-bounds-race");
+        let host = FakeBrowserHost::new(&dir);
+        let initial = Bounds { x: 232.0, y: 96.0, width: 1048.0, height: 700.0 };
+        let settled = Bounds { x: 64.0, y: 96.0, width: 1216.0, height: 700.0 };
+
+        open_page_with(&host, "https://example.com/start".into(), initial, None, None).unwrap();
+        host.take_webview_calls();
+
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, _| {
+            place_page_with(host, settled);
+        }));
+
+        open_blocked_with(&host, 1, "https://popup.example.com/".into(), true).unwrap();
+
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Hide(1),
+                WebviewCall::Make { id: 2, url: "https://popup.example.com/".into(), bounds: Some(initial) },
+                WebviewCall::Place { id: 1, bounds: settled },
+                WebviewCall::Place { id: 2, bounds: settled },
+            ]
+        );
+    }
+
+    #[test]
+    fn fullscreen_page_keeps_window_bounds_when_place_page_arrives_during_make_page() {
+        let dir = TestDir::new("fullscreen-make-page-race");
+        let host = FakeBrowserHost::new(&dir);
+        let stale = Bounds { x: 232.0, y: 96.0, width: 1048.0, height: 700.0 };
+        let settled = Bounds { x: 64.0, y: 96.0, width: 1216.0, height: 700.0 };
+        let window = Bounds { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 };
+
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, id| {
+            page_fullscreen_with(host, id, true);
+            place_page_with(host, settled);
+        }));
+
+        open_page_with(&host, "https://example.com/video".into(), stale, None, Some(true)).unwrap();
+
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Make { id: 1, url: "https://example.com/video".into(), bounds: Some(stale) },
+                WebviewCall::Place { id: 1, bounds: window },
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_closed_during_make_page_is_closed_and_does_not_come_back() {
+        let dir = TestDir::new("closed-during-make-page");
+        let blocker = test_blocker(&dir, &[]);
+        let store = dir.0.join("tabs.json");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&vec![
+                Kept { url: "https://example.com/one".into(), title: "One".into() },
+                Kept { url: "https://example.com/two".into(), title: "Two".into() },
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let host = FakeBrowserHost::with_tabs(&dir, Tabs::open(store, &blocker), blocker);
+        let bounds = bar_bounds();
+
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, id| {
+            close_tab_with(host, id).unwrap();
+        }));
+
+        switch_tab_with(&host, 1, bounds).unwrap();
+
+        let view = list_tabs_with(&host);
+        assert_eq!(view.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(view.active, Some(2));
+        assert!(!host.has_page(1), "closed tab's webview must be closed");
+        assert!(host.has_page(2), "neighbor tab's webview must stay open");
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Make { id: 1, url: "https://example.com/one".into(), bounds: Some(bounds) },
+                WebviewCall::Make { id: 2, url: "https://example.com/two".into(), bounds: Some(bounds) },
+                WebviewCall::Close(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_left_during_make_page_is_hidden_and_not_shown() {
+        let dir = TestDir::new("left-during-make-page");
+        let blocker = test_blocker(&dir, &[]);
+        let store = dir.0.join("tabs.json");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&vec![
+                Kept { url: "https://example.com/one".into(), title: "One".into() },
+                Kept { url: "https://example.com/two".into(), title: "Two".into() },
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let host = FakeBrowserHost::with_tabs(&dir, Tabs::open(store, &blocker), blocker);
+        let bounds = bar_bounds();
+
+        // Leaving for Home while tab 1 is being made hides tab 1 once created.
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, _| {
+            go_home_with(host);
+        }));
+        switch_tab_with(&host, 1, bounds).unwrap();
+        assert_eq!(list_tabs_with(&host).active, None);
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Make { id: 1, url: "https://example.com/one".into(), bounds: Some(bounds) },
+                WebviewCall::Hide(1),
+            ]
+        );
+
+        // Switching to tab 1 while tab 2 is being made hides tab 2 once created.
+        *crate::lock(&host.on_make_page) = Some(Box::new(move |host, _| {
+            switch_tab_with(host, 1, bounds).unwrap();
+        }));
+        switch_tab_with(&host, 2, bounds).unwrap();
+        assert_eq!(list_tabs_with(&host).active, Some(1));
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Make { id: 2, url: "https://example.com/two".into(), bounds: Some(bounds) },
+                WebviewCall::Place { id: 1, bounds },
+                WebviewCall::Show(1),
+                WebviewCall::Hide(2),
+            ]
+        );
     }
 }
