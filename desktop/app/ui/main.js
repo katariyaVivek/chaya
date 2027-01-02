@@ -40,7 +40,7 @@ import { modalStack, focusableIn } from './modals.js';
 import { noticeSlot, keyedNoticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
-import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus, runningBadgeSuffix } from './shell.js';
+import { placeOf, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus, runningBadgeSuffix, tabsBadgeSuffix } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 import { formatDuration, primaryPillLabel, primaryClipSeconds, clipPresets, savedClipMessage } from './live.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
@@ -226,7 +226,7 @@ const mainLandmark = document.querySelector('main.main');
 const topHeader = document.querySelector('header.top');
 const toasts = document.getElementById('toasts');
 const modals = modalStack({
-  background: [document.getElementById('side'), mainLandmark],
+  background: [mainLandmark],
   header: topHeader,
   auxRegions: [toasts, topHeader],
   fallback: () => {
@@ -1123,7 +1123,7 @@ const downloadsSection = document.querySelector('.downloads');
 const tasks = new Map();
 
 // Chaya's mark in the title bar: the line draws as the downloads go, and the twin, the copy, comes out as they arrive
-const topMark = mountMark(document.querySelector('.side__brand .mark'));
+const topMark = mountMark(document.querySelector('.top__brand .mark'));
 /** The downloads in this run (mark-state.js): its progress counts the ones finished in it, so it never steps back */
 let markRun = new Set();
 function showMark() {
@@ -1250,15 +1250,18 @@ function taskRemoved(id) {
   }
 }
 
-/** The sidebar's Library says how many downloads are under way. */
+/** The top row's Library button says how many downloads are under way. */
 function countRunning() {
   const running = [...tasks.values()].filter((t) => t.state === 'downloading' || t.state === 'queued').length;
-  const badge = document.querySelector('#place-library .side__badge');
+  const libraryPlace = document.getElementById('place-library');
+  const badge = libraryPlace.querySelector('.place__badge');
   badge.hidden = running === 0;
   if (running === 0) {
     badge.replaceChildren();
+    libraryPlace.title = 'Library: everything you have saved';
   } else {
     badge.replaceChildren(String(running), span('sr-only', runningBadgeSuffix(running)));
+    libraryPlace.title = `Library: ${running}${runningBadgeSuffix(running)}`;
   }
   showMark();
   showLibrary();
@@ -1276,13 +1279,21 @@ function showTitles() {
   downloadsSection.classList.toggle('downloads--quiet', !library && ![...tasks.values()].some(underWay));
 }
 
-/** The Library's sources in the sidebar: where its downloads came from; one chosen narrows it to those. */
+function syncLibraryRail() {
+  const rail = document.getElementById('library-rail');
+  const sources = document.getElementById('library-sources');
+  const totals = document.getElementById('library-totals');
+  rail.hidden = !inLibrary() || (sources.hidden && totals.hidden);
+}
+
+/** The Library's sources column inside the Library: where its downloads came from; one chosen narrows it to those. */
 function showSources() {
-  const box = document.getElementById('side-sources');
+  const box = document.getElementById('library-sources');
   const activeEl = box.contains(document.activeElement) ? document.activeElement : null;
   const activeSite = activeEl?.dataset.site ?? null;
   const list = sourcesOf(tasks.values(), SITES, narrowing.site);
   box.hidden = !inLibrary() || list.length < 2;
+  syncLibraryRail();
   const key = list.map((s) => `${s.site}:${s.count}${s.chosen ? '*' : ''}`).join(' ');
   if (box.dataset.key === key) {
     if (activeEl && box.hidden) {
@@ -1297,10 +1308,10 @@ function showSources() {
       const li = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = 'side__place side__source pressable';
+      button.className = 'library__source pressable';
       button.dataset.site = site;
       button.setAttribute('aria-pressed', String(chosen));
-      button.append(span('', name), span('side__count num', String(n)));
+      button.append(span('', name), span('library__count num', String(n)));
       // Pressed again, it lets go
       button.addEventListener('click', () => narrow({ site: chosen ? null : site }));
       li.append(button);
@@ -1315,13 +1326,14 @@ function showSources() {
   }
 }
 
-/** The sidebar's foot: how many downloads are saved, and the room they take. */
+/** The Library column's foot: how many downloads are saved, and the room they take. */
 function showLibrary() {
   const { saved, bytes } = libraryTotals(tasks.values());
-  const foot = document.getElementById('side-library');
-  foot.hidden = saved === 0;
-  foot.querySelector('.side__saved').textContent = `${saved} saved`;
-  foot.querySelector('.side__bytes').textContent = bytes ? fileSize(bytes) : '';
+  const foot = document.getElementById('library-totals');
+  foot.hidden = !inLibrary() || saved === 0;
+  foot.querySelector('.library__saved').textContent = `${saved} saved`;
+  foot.querySelector('.library__bytes').textContent = bytes ? fileSize(bytes) : '';
+  syncLibraryRail();
   showTitles();
 }
 
@@ -3936,6 +3948,12 @@ function boundsOf(el) {
   return { x: r.left, y: r.top, width: r.width, height: r.height };
 }
 
+function mountAddressHome() {
+  if (addressForm.parentElement !== mainLandmark) mainLandmark.prepend(addressForm);
+  address.setAttribute('aria-label', 'Address');
+  address.removeAttribute('title');
+}
+
 function setBrowsing(on) {
   // What was looked up belongs where it was looked up: a page's video stays with the page (looked up again when it is
   // shown again), and isn't left on Home with its qualities, as if still to be saved, after it was.
@@ -3950,6 +3968,7 @@ function setBrowsing(on) {
     foundBox.classList.add('found--open');
   } else {
     openMedia(false);
+    mountAddressHome();
     addressForm.after(result);
     result.after(foundBox);
     foundBox.classList.remove('found--open');
@@ -3966,6 +3985,7 @@ function setBrowsing(on) {
     pageUrl = '';
     hidePageStill();
   }
+  if (tabsNow.tabs.length > 0) drawTabs();
 }
 
 /**
@@ -4028,52 +4048,135 @@ function showTabs(view) {
     setBrowsing(false);
     address.value = '';
     activeTab = null;
-  } else if (view.active !== null && view.active !== activeTab) {
+  } else if (view.active !== null && (view.active !== activeTab || !pageUrl)) {
+    // Another tab, or the same one again after Home, which forgot where its page was
     tabShown(view.tabs.find((t) => t.id === view.active));
   }
 }
 
-/** The strip: the pages' tabs as the app last said them. Only pages are tabs: Home and the Library are places, in
- *  the sidebar, which is the one way between them (the review found the Library a place, a tab and a layer at once). */
+function buildInactiveTab(tab) {
+  const el = tabTemplate.content.firstElementChild.cloneNode(true);
+  const name = tabName(tab);
+  el.dataset.id = tab.id;
+  el.classList.toggle('tab--loading', tab.loading);
+  const title = el.querySelector('.tab__title');
+  title.textContent = name;
+  title.title = tab.url ? `${name}\n${tab.url}` : name;
+  title.removeAttribute('aria-current');
+  title.addEventListener('click', () => switchTab(tab.id));
+  // A middle click closes a tab, as in any browser.
+  el.addEventListener('auxclick', (e) => {
+    if (e.button === 1) closeTab(tab.id);
+  });
+  const close = el.querySelector('.tab__close');
+  close.setAttribute('aria-label', `Close ${name}`);
+  close.addEventListener('click', () => closeTab(tab.id));
+  return el;
+}
+
+function updateActiveTab(el, tab) {
+  const name = tabName(tab);
+  el.dataset.id = tab.id;
+  el.classList.add('tab--active');
+  el.classList.toggle('tab--loading', tab.loading);
+  address.setAttribute('aria-label', name);
+  address.title = tab.url ? `${name}\n${tab.url}` : name;
+  const close = el.querySelector('.tab__close');
+  close.setAttribute('aria-label', `Close ${name}`);
+}
+
+/** The strip: open pages in the top row. While browsing, the shown tab holds the editable address field (with its
+ *  page title as its accessible name and tooltip); on Home, open tabs stay visible with none shown. */
 function drawTabs() {
   const view = tabsNow;
   const focused = stripFocus(document, tabList);
   placeBrowse.hidden = view.tabs.length === 0;
-  showStrip();
-  const tabs = view.tabs.map((tab) => {
-    const el = tabTemplate.content.firstElementChild.cloneNode(true);
-    const isActive = tab.id === view.active;
-    const name = tabName(tab);
-    el.dataset.id = tab.id;
-    el.classList.toggle('tab--active', isActive);
-    el.classList.toggle('tab--loading', tab.loading);
-    const title = el.querySelector('.tab__title');
-    title.textContent = name;
-    title.title = tab.url ? `${name}\n${tab.url}` : name;
-    if (isActive) title.setAttribute('aria-current', 'page');
-    else title.removeAttribute('aria-current');
-    title.addEventListener('click', () => switchTab(tab.id));
-    // A middle click closes a tab, as in any browser.
-    el.addEventListener('auxclick', (e) => {
-      if (e.button === 1) closeTab(tab.id);
-    });
-    const close = el.querySelector('.tab__close');
-    close.setAttribute('aria-label', `Close ${name}`);
-    close.addEventListener('click', () => closeTab(tab.id));
-    return el;
-  });
-  tabList.replaceChildren(...tabs);
-  if (focused && !tabstrip.hidden) {
-    const same = focused.id ? tabs.find((el) => el.dataset.id === focused.id) : null;
-    const target =
-      (same && same.querySelector(focused.close ? '.tab__close' : '.tab__title')) ||
-      tabList.querySelector('.tab--active .tab__title') ||
-      document.getElementById('tab-new');
-    target?.focus();
+  const browseCount = document.getElementById('browse-count');
+  browseCount.hidden = view.tabs.length === 0;
+  if (view.tabs.length === 0) {
+    browseCount.replaceChildren();
+    placeBrowse.title = 'Browse: the pages you have open';
+  } else {
+    browseCount.replaceChildren(String(view.tabs.length), span('sr-only', tabsBadgeSuffix(view.tabs.length)));
+    placeBrowse.title = `Browse: ${count(view.tabs.length, 'open tab')}`;
   }
+  showStrip();
+  // On Home no tab is shown; Home keeps its own large address field in <main>.
+  const activeId = browsing ? view.active : null;
+  const activeIndex = activeId === null ? -1 : view.tabs.findIndex((t) => t.id === activeId);
+  const existingActive =
+    activeIndex >= 0
+      ? tabList.querySelector(`.tab--active[data-id="${CSS.escape(String(activeId))}"]`)
+      : null;
+
+  let activeLi = null;
+  if (existingActive && existingActive.contains(addressForm)) {
+    // Keep the shown tab and its address input in place so loading or title updates never blur typing.
+    activeLi = existingActive;
+    updateActiveTab(activeLi, view.tabs[activeIndex]);
+    const before = view.tabs.slice(0, activeIndex).map(buildInactiveTab);
+    const after = view.tabs.slice(activeIndex + 1).map(buildInactiveTab);
+    for (const child of [...tabList.children]) {
+      if (child !== activeLi) child.remove();
+    }
+    activeLi.before(...before);
+    activeLi.after(...after);
+  } else {
+    if (activeIndex < 0) mountAddressHome();
+    const tabs = view.tabs.map((tab) => {
+      if (tab.id !== activeId) return buildInactiveTab(tab);
+      const el = tabTemplate.content.firstElementChild.cloneNode(true);
+      el.querySelector('.tab__title').remove();
+      const close = el.querySelector('.tab__close');
+      el.insertBefore(addressForm, close);
+      el.addEventListener('auxclick', (e) => {
+        if (e.button === 1) closeTab(tab.id);
+      });
+      close.addEventListener('click', () => closeTab(tab.id));
+      updateActiveTab(el, tab);
+      activeLi = el;
+      return el;
+    });
+    tabList.replaceChildren(...tabs);
+  }
+
+  if (focused && !tabstrip.hidden) {
+    if (focused.address) {
+      if (document.activeElement !== address && address.isConnected) address.focus();
+    } else {
+      const same = focused.id ? tabList.querySelector(`.tab[data-id="${CSS.escape(focused.id)}"]`) : null;
+      const target =
+        (same && same.querySelector(focused.close ? '.tab__close' : '.tab__title')) ||
+        (activeLi && address) ||
+        tabList.querySelector('.tab__title') ||
+        document.getElementById('tab-new');
+      target?.focus();
+    }
+  }
+  if (activeLi && tabList.scrollWidth > tabList.clientWidth) {
+    activeLi.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+  showTabsBeyond();
 }
 
-/** The strip shows over a page only (shell.js, stripShown): not on Home, in the Library or over the player. */
+/** Which sides of the strip have tabs out of sight, for it to fade there. */
+function showTabsBeyond() {
+  const { scrollLeft, scrollWidth, clientWidth } = tabList;
+  const beyond = [scrollLeft > 1 && 'before', scrollLeft + clientWidth < scrollWidth - 1 && 'after'].filter(Boolean);
+  if (beyond.length) tabList.dataset.beyond = beyond.join(' ');
+  else delete tabList.dataset.beyond;
+}
+tabList.addEventListener('scroll', showTabsBeyond, { passive: true });
+// A mouse's wheel goes up and down; the strip goes along
+tabList.addEventListener('wheel', (e) => {
+  if (e.deltaX || tabList.scrollWidth <= tabList.clientWidth) return;
+  e.preventDefault();
+  tabList.scrollLeft += e.deltaY;
+}, { passive: false });
+new ResizeObserver(showTabsBeyond).observe(tabList);
+
+/** The strip shows on Home and while browsing whenever any tab is open (shell.js, stripShown); hidden in the Library
+ *  and while the player or viewer covers the window. */
 function showStrip() {
   tabstrip.hidden = !stripShown({ tabs: tabsNow.tabs.length, browsing, library: inLibrary(), covered: !player.hidden || !viewer.hidden });
 }
@@ -4088,11 +4191,14 @@ function tabShown(tab) {
   activeTab = tab?.id ?? null;
   if (!tab) return;
   if (!browsing) setBrowsing(true);
+  setAddressEditing(false);
   forget();
   forgetFound();
   hideNotice();
   pageLookedAt = '';
-  pageAt(tab.url);
+  // Its address, even with the keys in the field (Home starts with them there): nothing typed there was for this tab
+  pageUrl = tab.url;
+  address.value = tab.url;
   setLoading(tab.loading);
   tauri.core.invoke('ad_blocking').then((view) => showShield(view.shield)).catch(() => {});
 }
@@ -4115,10 +4221,10 @@ function closeTab(id) {
   tauri.core.invoke('close_tab', { id });
 }
 
-// ── The sidebar (Stage) ─────────────────────────────────────────────────────────────────────
+// ── Places in the top row ───────────────────────────────────────────────────────────────────
 //
-// Its places are the window's views: Home, and Browse while any tab is open. Which is shown follows from the views
-// themselves (shell.js); the sidebar only says so and goes there.
+// Home, Browse (while any tab is open) and Library live at the left of the single top row. Which is shown follows
+// from the views themselves (shell.js); the buttons only say so and go there.
 
 const placeHome = document.getElementById('place-home');
 const placeBrowse = document.getElementById('place-browse');
@@ -4128,12 +4234,11 @@ let placeShown = null;
 
 function showPlace() {
   const views = { browsing, library: document.body.classList.contains('showing-downloads') };
-  document.body.classList.toggle('railed', railed(views));
   const place = placeOf(views);
-  // Home and the Library rise in as the sidebar moves; a page is drawn over the window and comes in as it loads.
+  // Home and the Library rise in; a page is drawn over the window and comes in as it loads.
   if (placeShown && place !== placeShown && place !== 'browse') enterPlace();
   placeShown = place;
-  for (const el of document.querySelectorAll('.side__place')) {
+  for (const el of document.querySelectorAll('.places .place')) {
     if (el.dataset.place === place) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   }
@@ -4189,6 +4294,7 @@ function tabKey(name) {
   } else if (name === 'next-tab' || name === 'previous-tab') {
     cycleTabs(name === 'next-tab' ? 1 : -1);
   } else if (name === 'address') {
+    if (inLibrary()) showDownloads(false);
     address.focus();
     address.select();
   } else if (name.startsWith('tab-')) {
@@ -4342,6 +4448,7 @@ function showDownloads(on) {
   document.body.classList.toggle('showing-downloads', on);
   showStrip();
   showPlace();
+  showLibrary();
   narrow({});
   showPageView();
 }
@@ -4376,12 +4483,25 @@ function hideNotice() {
 addressField.addEventListener('click', (e) => {
   if (e.target === address || notice.contains(e.target)) return;
   address.focus();
+  if (browsing) address.select();
+});
+address.addEventListener('mousedown', () => {
+  if (!browsing || document.activeElement === address) return;
+  // Heard wherever the button is let go: a press dragged out of the field must not wait for the next click in it
+  document.addEventListener('mouseup', (e) => {
+    if (e.target !== address) return;
+    e.preventDefault();
+    address.select();
+  }, { once: true });
+});
+address.addEventListener('focus', () => {
+  if (browsing && !addressField.hasAttribute('data-editing')) address.select();
 });
 
 /** The page's address, in the address bar unless the person is typing there. */
 function pageAt(url) {
   pageUrl = url;
-  if (document.activeElement !== address) address.value = url;
+  if (document.activeElement !== address && !addressField.hasAttribute('data-editing')) address.value = url;
 }
 
 // The page follows .page as the window lays out: resized, or moved by a card or a notice above it.
@@ -4390,6 +4510,11 @@ const placePage = () => {
 };
 new ResizeObserver(placePage).observe(pageEl);
 new ResizeObserver(placePage).observe(document.querySelector('.main'));
+new ResizeObserver(() => {
+  const h = Math.round(topHeader.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty('--sheet-top', `${h}px`);
+  placePage();
+}).observe(topHeader);
 
 /** Back from the Downloads list is back to the page it covers; from the page, the page's own history. */
 function goBack() {

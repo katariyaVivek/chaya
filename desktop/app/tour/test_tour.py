@@ -705,7 +705,7 @@ def _valid_local_steps():
             'tabs left': 1,
             'strip shown': True,
         },
-        {'step': 'closed', 'strip_hidden': True, 'browse_offered': True},
+        {'step': 'closed', 'no_active_tab': True, 'browse_offered': True},
         {'step': 'downloads-narrowed', 'chips': ['Videos'], 'chosen': 'Videos', 'shown': 1, 'of': 2},
         {'step': 'downloads-found', 'words': 'A', 'shown': 2, 'of': 2},
         {'step': 'downloads-grid', 'tiles': ['A walk in the park'], 'pictures_shown': 2, 'posters': 2},
@@ -866,10 +866,10 @@ def test_exit_code_returns_zero_when_all_local_invariants_pass_and_live_network_
     {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 1, 'tabs left': 0, 'strip shown': True},
     {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 2, 'tabs left': 1, 'strip shown': None},
     # closed
-    {'step': 'closed', 'strip_hidden': False, 'browse_offered': True},
-    {'step': 'closed', 'strip_hidden': None, 'browse_offered': True},
-    {'step': 'closed', 'strip_hidden': True, 'browse_offered': False},
-    {'step': 'closed', 'strip_hidden': True, 'browse_offered': None},
+    {'step': 'closed', 'no_active_tab': False, 'browse_offered': True},
+    {'step': 'closed', 'no_active_tab': None, 'browse_offered': True},
+    {'step': 'closed', 'no_active_tab': True, 'browse_offered': False},
+    {'step': 'closed', 'no_active_tab': True, 'browse_offered': None},
     # downloads-narrowed
     {'step': 'downloads-narrowed', 'shown': 0, 'of': 2},
     {'step': 'downloads-narrowed', 'shown': None, 'of': 2},
@@ -996,8 +996,6 @@ def test_run_records_tabs_before_and_finishes_all_screenshots(fake_clock, tmp_pa
                 return not self.showing_downloads
             if "return document.body.classList.contains('showing-downloads')" in script:
                 return self.showing_downloads
-            if "return !document.body.classList.contains('browsing') && document.getElementById('tabstrip').hidden" in script:
-                return not self.browsing
             if "return !document.body.classList.contains('browsing')" in script:
                 return not self.browsing
             if "return document.body.classList.contains('browsing')" in script:
@@ -1006,8 +1004,11 @@ def test_run_records_tabs_before_and_finishes_all_screenshots(fake_clock, tmp_pa
                 return len(self.tabs)
             if "document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())" in script:
                 return list(self.tabs)
+            # On Home the open tabs stay in the top row, with none of them shown
+            if "document.querySelector('#tabstrip .tab--active')" in script:
+                return not self.browsing
             if "document.getElementById('tabstrip').hidden" in script:
-                return (not self.browsing) or self.showing_downloads or len(self.tabs) == 0
+                return self.showing_downloads or len(self.tabs) == 0
             if "document.getElementById('place-browse').hidden" in script:
                 return len(self.tabs) == 0
             if "document.getElementById('address').value" in script:

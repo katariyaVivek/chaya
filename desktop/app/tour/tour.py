@@ -80,7 +80,7 @@ LAYOUT = (
     " const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom].map(Math.round); };"
     " const sheet = ['settings-panel', 'shield-panel', 'media-panel'].map((id) => document.getElementById(id)).find((e) => !e.hidden);"
     " const placed = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
-    " return { tab: r('#tabstrip .tab'), back: r('#page-back'), bar: r('.urlbar'), frame: r('.page-frame'),"
+    " return { tab: r('#tabstrip .tab'), back: r('#page-back'), bar: r('header.top'), frame: r('.page-frame'),"
     " settings: r('#settings-button'), sheet: sheet ? r('#' + sheet.id) : null,"
     " notice_in_field: !!document.querySelector('.urlbar__field > #page-notice:not([hidden])'),"
     " page_to_sheet: sheet && placed.length === 4 ? Math.round(sheet.getBoundingClientRect().left - placed[0] - placed[2]) : null }"
@@ -1366,8 +1366,8 @@ STEP_INVARIANTS = {
     ),
     'tab-switch-and-close': _check_tab_switch_and_close,
     'closed': (
-        (lambda e: e.get('strip_hidden') is True, 'tab strip remained visible on Home'),
-        (lambda e: e.get('browse_offered') is True, 'Browse place was not offered in sidebar'),
+        (lambda e: e.get('no_active_tab') is True, 'a tab remained active on Home'),
+        (lambda e: e.get('browse_offered') is True, 'Browse place was not offered in top row'),
     ),
     'downloads-narrowed': _check_downloads_filter,
     'downloads-found': _check_downloads_filter,
@@ -1557,7 +1557,7 @@ def run(tour, sites, seeded=None):
         tour.shot('downloads-over-page',
                   strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
                   bar_hidden=tour.js("return !document.querySelector('.urlbar').getClientRects().length"),
-                  place=tour.js("return document.querySelector('.side__place[aria-current]')?.dataset.place ?? ''"))
+                  place=tour.js("return document.querySelector('.places .place[aria-current]')?.dataset.place ?? ''"))
         # Ctrl+L goes to the address, leaving the Library for the page it was over.
         tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
         tour.wait(lambda: tour.js(
@@ -1641,26 +1641,27 @@ def run(tour, sites, seeded=None):
     except Exception as e:
         tour.failed('maximize', e)
 
-    # Home, from the sidebar (the one Home): the window's own content again, the tab still open behind it, under
-    # Browse in the sidebar; the strip is Browse's, so it isn't shown here.
+    # Home, from the top row's Home place: the window's own content again, open tabs still visible in the top row
+    # with none active, and Browse offered beside Home.
     try:
         tour.click('#place-home')
-        tour.wait(lambda: tour.js("return !document.body.classList.contains('browsing') && document.getElementById('tabstrip').hidden"), 5)
+        tour.wait(lambda: tour.js("return !document.body.classList.contains('browsing') && !document.querySelector('#tabstrip .tab--active')"), 5)
         tour.shot('closed', downloads=tour.js("return document.getElementById('download-list').innerText"),
-                  strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+                  no_active_tab=tour.js("return !document.querySelector('#tabstrip .tab--active')"),
+                  strip_shown=not tour.js("return document.getElementById('tabstrip').hidden"),
                   browse_offered=not tour.js("return document.getElementById('place-browse').hidden"))
     except Exception as e:
         tour.failed('closed', e)
 
-    # The Library (Stage): everything saved, its sources in the sidebar; Home lists only what is under way. Then
-    # narrowed, as the phone's library is: by a kind chip, then by words in the name.
+    # The Library: everything saved, with its Sources column inside the Library; Home lists only what is under way.
+    # Then narrowed, as the phone's library is: by a kind chip, then by words in the name.
     try:
         home_rows = tour.js("return [...document.querySelectorAll('#download-list .row')].filter(r => !r.hidden).length")
         tour.click('#place-library')
         tour.wait(lambda: tour.js("return document.body.classList.contains('showing-downloads')"), 5)
         tour.shot('library', home_rows=home_rows,
                   title=tour.js("return document.getElementById('downloads-title').textContent"),
-                  sources=tour.js("return [...document.querySelectorAll('#side-sources .side__source')].map(b => b.innerText.replace(/\\n/g, ' '))"))
+                  sources=tour.js("return [...document.querySelectorAll('#library-sources .library__source')].map(b => b.innerText.replace(/\\n/g, ' '))"))
         shown = "return [...document.querySelectorAll('#download-list .row')].filter(r => !r.hidden).length"
         chips = tour.js("return [...document.querySelectorAll('#downloads-narrow .chip')].map(c => c.textContent)")
         everything = tour.js(shown)

@@ -16,7 +16,7 @@ test('download lifecycle events update row state, progress bar, running badge, a
   t.after(() => app.restore());
 
   const empty = app.doc.getElementById('downloads-empty');
-  const badge = app.doc.querySelector('#place-library .side__badge');
+  const badge = app.doc.querySelector('#place-library .place__badge');
   assert.equal(empty.hidden, false);
   assert.equal(badge.hidden, true);
 

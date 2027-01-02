@@ -164,6 +164,12 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   nearly twice as fast on an ARM server's cores (not yet timed on a phone). Making keeps what it heard every 20 to 30
   seconds, and when Android closes Chaya it starts again by itself, or when Chaya is next opened; Diagnostics says why it
   was closed.
+- **Single-row window frame, on Windows.** Done: replaced the sliding left sidebar and two-row browsing bar with one
+  constant 48px top row across Home, Browse, and Library (mark, *Home* / *Browse* with tab count / *Library* with
+  active downloads count, browsing history buttons, tabs where the shown tab is the editable address field, guaranteed
+  drag room, page tools, *Settings*, and Windows caption buttons). Open tabs stay visible in the top row on Home with
+  none active; Library's *Sources* and saved totals move into a contextual left column inside the Library; counts sit
+  beside their icons rather than covering them.
 
 ## Next
 

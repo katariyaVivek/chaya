@@ -1,8 +1,8 @@
-// The window's sidebar (Stage): which of its places is the one shown, and what its foot says about the library.
+// The window's places (Home, Browse, Library) and what the library holds.
 // Pure functions of what main.js already knows, so they can be tested without the window.
 
 /**
- * The sidebar's place for the window's views. The Library is shown over whatever else is (`showing-downloads`), so
+ * The active place for the window's views. The Library is shown over whatever else is (`showing-downloads`), so
  * it comes first; then a page open is Browse; otherwise Home. The player and the viewer are layers over a place, not
  * places of their own.
  * @param {{ browsing: boolean, library: boolean }} views
@@ -11,11 +11,6 @@
 export function placeOf({ browsing, library = false }) {
   if (library) return 'library';
   return browsing ? 'browse' : 'home';
-}
-
-/** Whether the sidebar is a rail: only over a page, where the page needs the room. */
-export function railed({ browsing, library = false }) {
-  return placeOf({ browsing, library }) === 'browse';
 }
 
 /**
@@ -149,30 +144,38 @@ export function samePlace(a, b) {
 }
 
 /**
- * Whether the strip of tabs shows: only over a page, as Browse's own tabs. Home and the Library are places in the
- * sidebar, not tabs, and the player and the viewer cover the page they were opened over.
+ * Whether the strip of tabs shows: whenever any tab is open on Home or while browsing, and not in the Library or
+ * while the player or viewer covers the window. On Home, no tab is active; while browsing, the active tab is the
+ * address field.
  * @param {{ tabs: number, browsing: boolean, library?: boolean, covered?: boolean }} view
  */
 export function stripShown({ tabs, browsing, library = false, covered = false }) {
-  return tabs > 0 && placeOf({ browsing, library }) === 'browse' && !covered;
+  return tabs > 0 && !library && !covered;
 }
 
 /**
- * The tab strip's control that has the keys, as the tab it is in and whether it is the tab's close button, to give
- * them back once the strip is drawn again; null when none has them. Null too when the window's own page does not
- * have the keys: the page beside it is another webview, and a tab's name changing as it loads must not take the keys
- * from what the person is typing there.
+ * The tab strip's control that has the keys, as the tab it is in and whether it is the address input or the tab's
+ * close button, to give them back once the strip is drawn again; null when none has them. Null too when the window's
+ * own page does not have the keys: the page beside it is another webview, and a tab's name changing as it loads must
+ * not take the keys from what the person is typing there.
  * @param {{ activeElement: Element | null, hasFocus(): boolean }} doc
  * @param {Element} strip
  */
 export function stripFocus(doc, strip) {
   const at = doc.activeElement;
   if (!at || !doc.hasFocus() || !strip.contains(at)) return null;
+  if (at.id === 'address') return { id: at.closest('.tab')?.dataset.id, address: true };
   return { id: at.closest('.tab')?.dataset.id, close: at.classList.contains('tab__close') };
 }
 
-/** Screen-reader context after the running download count in the sidebar Library badge. */
+/** Screen-reader context after the running download count in the Library place button. */
 export function runningBadgeSuffix(n) {
   if (!Number.isFinite(n) || n <= 0) return '';
   return n === 1 ? ' download under way' : ' downloads under way';
+}
+
+/** Screen-reader context after the open tab count in the Browse place button. */
+export function tabsBadgeSuffix(n) {
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return n === 1 ? ' open tab' : ' open tabs';
 }

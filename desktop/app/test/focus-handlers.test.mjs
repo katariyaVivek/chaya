@@ -880,7 +880,7 @@ test('chips() and showSources() preserve focus on toggle-on, toggle-off, and fal
   try {
     app.doc.getElementById('place-library').click();
     const kinds = app.doc.getElementById('narrow-kind');
-    const sources = app.doc.getElementById('side-sources');
+    const sources = app.doc.getElementById('library-sources');
     await until(() => kinds.querySelectorAll('button').length === 2, 'two kind chips');
     await until(() => sources.querySelectorAll('button').length === 2, 'two source buttons');
 

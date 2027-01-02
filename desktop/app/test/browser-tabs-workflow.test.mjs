@@ -92,7 +92,8 @@ test('showTabs renders tab strip, switches and closes tabs, and goHome returns t
   const tabEls = app.doc.querySelectorAll('#tabstrip .tab');
   assert.equal(tabEls.length, 2);
   assert.equal(tabEls[0].classList.contains('tab--active'), true);
-  assert.equal(tabEls[0].querySelector('.tab__title').getAttribute('aria-current'), 'page');
+  assert.equal(tabEls[0].contains(app.doc.getElementById('address')), true);
+  assert.equal(app.doc.getElementById('address').getAttribute('aria-label'), 'Docs');
   assert.equal(tabEls[1].classList.contains('tab--loading'), true);
 
   // Switch to tab 2
@@ -108,7 +109,7 @@ test('showTabs renders tab strip, switches and closes tabs, and goHome returns t
   tabEls[1].querySelector('.tab__close').click();
   assert.deepEqual((await closeCall).args, { id: 2 });
 
-  // goHome via sidebar Home button
+  // goHome via top-row Home button: open tabs stay visible with no active tab
   const homeCall = app.waitForInvoke('go_home');
   app.doc.getElementById('place-home').click();
   await homeCall;
@@ -116,7 +117,8 @@ test('showTabs renders tab strip, switches and closes tabs, and goHome returns t
 
   assert.equal(app.doc.body.classList.contains('browsing'), false);
   assert.equal(app.doc.getElementById('address').value, '');
-  assert.equal(tabstrip.hidden, true);
+  assert.equal(tabstrip.hidden, false);
+  assert.equal(app.doc.querySelector('#tabstrip .tab--active'), null);
   assert.equal(placeBrowse.hidden, false);
 
   // Closing the last tab hides Browse in the sidebar
