@@ -58,6 +58,7 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private lateinit var sleepTimer: PlaybackSleepTimer
+    private lateinit var cutScheduler: CutPlaybackScheduler
 
     /** The download id currently loaded into [player], or null when idle/stopped. */
     internal var currentTaskId: Long? = null
@@ -73,6 +74,7 @@ class PlaybackService : MediaSessionService() {
     private val playerListener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady) persistCurrentPosition()
+            cutScheduler.onPlayerStateChanged()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -82,6 +84,19 @@ class PlaybackService : MediaSessionService() {
                     player?.playWhenReady = false
                 }
             }
+            cutScheduler.onPlayerStateChanged()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            cutScheduler.onPositionDiscontinuity()
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+            cutScheduler.onPlaybackParametersChanged()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -108,6 +123,8 @@ class PlaybackService : MediaSessionService() {
                     .add(PlaybackCommands.PLAY_TASK)
                     .add(PlaybackCommands.STOP_PLAYBACK)
                     .add(PlaybackCommands.SET_SLEEP_TIMER)
+                    .add(PlaybackCommands.SET_TIME_CUT)
+                    .add(PlaybackCommands.CLEAR_TIME_CUT)
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(sessionCommands)
@@ -181,6 +198,20 @@ class PlaybackService : MediaSessionService() {
                     applySleepTimer(timer)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
+                PlaybackCommands.ACTION_SET_TIME_CUT -> {
+                    val schedule = PlaybackCommands.timeCutFromBundle(args)
+                    if (schedule == null) {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    } else {
+                        val seekToStart = PlaybackCommands.timeCutSeekToStart(args)
+                        applyTimeCut(schedule, seekToStart)
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                }
+                PlaybackCommands.ACTION_CLEAR_TIME_CUT -> {
+                    clearTimeCut()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
                 else -> Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
         }
@@ -194,14 +225,30 @@ class PlaybackService : MediaSessionService() {
                 .setChannelName(R.string.playback_notification_channel)
                 .build(),
         )
+        val sharedScheduler = testScheduler ?: PlaybackSleepTimer.MainHandlerScheduler()
         sleepTimer = PlaybackSleepTimer(
             clock = testClock ?: SystemClock::elapsedRealtime,
-            scheduler = testScheduler ?: PlaybackSleepTimer.MainHandlerScheduler(),
+            scheduler = sharedScheduler,
             onStateChanged = { publishSessionExtras() },
             onExpired = {
                 player?.pause()
                 persistCurrentPosition()
             },
+        )
+        cutScheduler = CutPlaybackScheduler(
+            scheduler = sharedScheduler,
+            currentPositionMs = { player?.currentPosition?.coerceAtLeast(0L) ?: 0L },
+            isPlayingNow = {
+                val active = player
+                active != null && active.playWhenReady && active.playbackState == Player.STATE_READY
+            },
+            playbackSpeed = { player?.playbackParameters?.speed ?: 1f },
+            onSeekTo = { positionMs -> player?.seekTo(positionMs) },
+            onPauseAtEnd = {
+                player?.pause()
+                persistCurrentPosition()
+            },
+            onScheduleChanged = { publishSessionExtras() },
         )
         val exoPlayer = (testPlayerFactory?.invoke(this) ?: buildExoPlayer(this)).also { it.addListener(playerListener) }
         player = exoPlayer
@@ -230,6 +277,7 @@ class PlaybackService : MediaSessionService() {
         loadGeneration++
         persistCurrentPosition()
         sleepTimer.clear()
+        cutScheduler.clear()
         mediaSession?.run {
             player.removeListener(playerListener)
             player.release()
@@ -262,6 +310,7 @@ class PlaybackService : MediaSessionService() {
                 persistCurrentPosition()
                 sleepTimer.clear()
             }
+            cutScheduler.clear()
             currentTaskId = taskId
             currentFailed = false
             currentFailureSentence = null
@@ -302,6 +351,7 @@ class PlaybackService : MediaSessionService() {
         loadGeneration++
         persistCurrentPosition()
         sleepTimer.clear()
+        cutScheduler.clear()
         player?.let { active ->
             active.pause()
             active.stop()
@@ -316,7 +366,24 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun publishSessionExtras() {
-        mediaSession?.setSessionExtras(PlaybackCommands.sessionExtras(sleepTimer.current, currentFailureSentence))
+        mediaSession?.setSessionExtras(
+            PlaybackCommands.sessionExtras(
+                timer = sleepTimer.current,
+                failureSentence = currentFailureSentence,
+                timeCut = if (::cutScheduler.isInitialized) cutScheduler.current else null,
+            ),
+        )
+    }
+
+    internal fun applyTimeCut(schedule: TimeCutSchedule, seekToStart: Boolean) {
+        if (seekToStart) {
+            player?.playWhenReady = true
+        }
+        cutScheduler.set(schedule, seekToStart = seekToStart)
+    }
+
+    internal fun clearTimeCut() {
+        cutScheduler.clear()
     }
 
     internal fun applySleepTimer(timer: SleepTimer) {
