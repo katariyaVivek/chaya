@@ -84,10 +84,11 @@ These are deliberate scope decisions, not open bugs.
   of the saved bytes reads the same); otherwise that file starts over, so two different files are never joined. A
   download saved from a page, not from a link, has no link to look up, so a refusal there is final. The lookup uses
   your sign-in only if the first one did.
-- **Time-fitted cuts of a video with subtitles** (the phone): choose how long you have (from two minutes up to the
-  video's full length) and Chaya builds a cut on the device from the transcript and chapters, without calling a server
-  or AI model. Playback skips the dimmed gaps in the foreground, in full screen, in picture-in-picture, and with the
-  screen off; tapping a dimmed gap on the seek bar puts that passage back in without restarting.
+- **A short version of a video with subtitles** (the phone): *Short version* in the player plays only the spoken parts
+  Chaya finds most important, for as long as you choose, and skips the rest; the saved video stays as it is. The parts
+  are chosen on the phone from the words of the subtitles and the chapters, with no server or AI model, so it can choose
+  wrong; a tap on a dimmed part of the seek bar puts it back. It goes on in full screen, in picture-in-picture and with
+  the screen off. It is offered only for a video with more than two and a half minutes of speech.
 - **Blocking ads, trackers, pop-ups and redirects** in the browser, with EasyList, EasyPrivacy, uBlock Origin's
   own lists (with the parts they include), Peter Lowe's list, IndianList, and AdGuard's Mobile Ads and Popups (the
   sign-up and notification boxes pages lay over themselves): requests to ad and tracking
@@ -115,6 +116,11 @@ These are deliberate scope decisions, not open bugs.
   window or a navigation that follows any click goes through, since Chaya cannot see what was clicked, while one
   with no click is still stopped. A frame's own navigations are not judged on Windows, only the page's and the new
   windows any frame opens; what a frame loads is still blocked by the lists.
+- **Asking questions across your saved videos** (the phone's Library search box): only what ends in a question mark or
+  starts with a question word in English (who, what, where, when, why, how, which) is taken for a question; anything else
+  is an ordinary search. It needs subtitles, and finds up to five moments on the phone, by their words and not their
+  meaning. *Answer with AI* needs your own AI model; sentences that point to no moment are left out of its answer, and
+  it says so when nothing is left.
 
 - **Play all supercut reel from Library subtitle search** (the phone): tapping *Play all N* in the *Said in videos*
   sheet plays every kept match back to back in one full-screen Media3 `ExoPlayer` clipped playlist, interleaved across

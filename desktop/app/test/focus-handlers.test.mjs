@@ -583,6 +583,130 @@ test('Speech recognition says which languages a model knows, and offers a retire
   }
 });
 
+test('Speech recognition distinguishes Downloaded, Partly downloaded, and Not downloaded states, and labels an unfetched picked model Chosen', async () => {
+  const settings = { model: 'cohere', service: null, language: null, everyDownload: false, graphicsCard: true };
+  const models = [
+    { id: 'nano', name: 'Cohere Transcribe Nano', size: 334_728_224, fetched: true, arrived: 0, note: 'Fastest', default: false, languages: ['en'], retired: false },
+    { id: 'turbo', name: 'Large v3 Turbo', size: 574_041_195, fetched: false, arrived: 209_715_200, note: 'Any of 99 languages', default: true, languages: [], retired: false },
+    { id: 'cohere', name: 'Cohere Transcribe', size: 1_660_023_168, fetched: false, arrived: 0, note: 'Most accurate', default: false, languages: ['en'], retired: false },
+  ];
+  const app = await bootApp({
+    invokeOverrides: {
+      speech_status: () => ({
+        available: true, card: false, used: 544_443_424, ownKey: false, jobs: [], clouds: [],
+        settings: { ...settings }, models: models.map((m) => ({ ...m })),
+      }),
+      set_speech: ({ settings: chosen }) => void Object.assign(settings, chosen),
+    },
+  });
+  try {
+    app.doc.getElementById('settings-button').click();
+    const list = app.doc.getElementById('speech-models');
+    await until(() => list.querySelectorAll('.model').length === 3, 'three speech models');
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+
+    const tagsOf = (id) => [...list.querySelectorAll(`[data-speech-pick="local:${id}"] .model__tag`)];
+    const metaElOf = (id) => list.querySelector(`[data-speech-pick="local:${id}"] .model__meta`);
+    const metaTextOf = (id) => {
+      const meta = metaElOf(id);
+      const sizeText = meta.querySelector('.num').textContent;
+      // The minimal DOM harness stores appended strings separately from element children in textContent.
+      const rest = meta.textContent.replace(sizeText, '');
+      return `${sizeText}${rest}`;
+    };
+
+    // Not downloaded and picked: "Chosen" (not "In use") + "Not downloaded"
+    const cohereTags = tagsOf('cohere');
+    assert.deepEqual(cohereTags.map((el) => el.textContent), ['Chosen', 'Not downloaded']);
+    assert.ok(cohereTags[0].classList.contains('model__tag--use'));
+    assert.ok(cohereTags[1].classList.contains('model__tag--absent'));
+    assert.equal(metaTextOf('cohere'), '1.5 GB · downloads when you first use it · Most accurate');
+    assert.equal(list.querySelector('[data-speech-delete="cohere"]'), null);
+
+    // Partly downloaded and not picked
+    const turboTags = tagsOf('turbo');
+    assert.deepEqual(turboTags.map((el) => el.textContent), ['Partly downloaded']);
+    assert.ok(turboTags[0].classList.contains('model__tag--part'));
+    assert.equal(metaTextOf('turbo'), '200.0 MB of 547.4 MB · the rest downloads when you next use it · Any of 99 languages');
+    assert.equal(
+      list.querySelector('[data-speech-delete="turbo"]').title,
+      'Free 200.0 MB; downloads again when you next use it',
+    );
+
+    // Downloaded and not picked
+    const nanoTags = tagsOf('nano');
+    assert.deepEqual(nanoTags.map((el) => el.textContent), ['Downloaded']);
+    assert.ok(nanoTags[0].classList.contains('model__tag--ready'));
+    assert.equal(metaTextOf('nano'), '319.2 MB · Fastest');
+    assert.equal(
+      list.querySelector('[data-speech-delete="nano"]').title,
+      'Free 319.2 MB; downloads again when you next use it',
+    );
+
+    // Picking the partly downloaded model shows "Chosen" + "Partly downloaded"
+    list.querySelector('[data-speech-pick="local:turbo"]').click();
+    assert.deepEqual(tagsOf('turbo').map((el) => el.textContent), ['Chosen', 'Partly downloaded']);
+    assert.deepEqual(tagsOf('cohere').map((el) => el.textContent), ['Not downloaded']);
+
+    // Picking the downloaded model shows "In use" + "Downloaded"
+    list.querySelector('[data-speech-pick="local:nano"]').click();
+    assert.deepEqual(tagsOf('nano').map((el) => el.textContent), ['In use', 'Downloaded']);
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('Player Make subtitles card uses the same download-state wording for models not yet on this PC', async () => {
+  const settings = { model: 'cohere', service: null, language: null, everyDownload: false, graphicsCard: true };
+  const models = [
+    { id: 'nano', name: 'Cohere Transcribe Nano', size: 334_728_224, fetched: true, arrived: 0, note: 'Fastest', default: false, languages: ['en'], retired: false },
+    { id: 'turbo', name: 'Large v3 Turbo', size: 574_041_195, fetched: false, arrived: 209_715_200, note: 'Any of 99 languages', default: true, languages: [], retired: false },
+    { id: 'cohere', name: 'Cohere Transcribe', size: 1_660_023_168, fetched: false, arrived: 0, note: 'Most accurate', default: false, languages: ['en'], retired: false },
+  ];
+  const tracks = [makeTrack('en', [{ start: 1000, end: 4000, text: 'Hello.' }])];
+  const app = await bootApp({
+    tasks: [makeTask(1)],
+    tracks,
+    invokeOverrides: {
+      video_subtitles: () => tracks,
+      speech_status: () => ({
+        available: true, card: false, used: 544_443_424, ownKey: false, jobs: [], clouds: [],
+        settings: { ...settings }, models: models.map((m) => ({ ...m })),
+      }),
+      set_speech: ({ settings: chosen }) => void Object.assign(settings, chosen),
+    },
+  });
+  try {
+    await openFromHome(app, 1);
+    const makeNote = app.doc.getElementById('player-make-note');
+    const noneNote = app.doc.getElementById('player-none-note');
+
+    // Default picked model is not downloaded yet
+    assert.match(makeNote.textContent, /Cohere Transcribe \(1\.5 GB, downloads when you first use it\)/);
+    assert.match(noneNote.textContent, /Cohere Transcribe \(1\.5 GB\) downloads when you first use it\./);
+
+    // Switch to partly downloaded model via Settings
+    app.doc.getElementById('settings-button').click();
+    const list = app.doc.getElementById('speech-models');
+    await until(() => list.querySelector('[data-speech-pick="local:turbo"]'), 'turbo option');
+    list.querySelector('[data-speech-pick="local:turbo"]').click();
+    assert.match(makeNote.textContent, /Large v3 Turbo \(200\.0 MB of 547\.4 MB, the rest downloads when you next use it\)/);
+    assert.match(noneNote.textContent, /Large v3 Turbo \(200\.0 MB of 547\.4 MB\): the rest downloads when you next use it\./);
+
+    // Switch to downloaded model: no download wording needed
+    list.querySelector('[data-speech-pick="local:nano"]').click();
+    assert.equal(
+      makeNote.textContent,
+      "Listens with Cohere Transcribe Nano, in the language it hears, and replaces that language's file.",
+    );
+    assert.equal(noneNote.textContent, 'Chaya can listen to this video on this PC and write them. Nothing is uploaded.');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
 test('showSpeechSettings() preserves focus on local pick, cloud pick, model deletion, and deletion refusal', async () => {
   let speechState = {
     available: true,

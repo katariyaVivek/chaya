@@ -707,6 +707,10 @@ private fun PlayerScreenContent(
     val chosen = subtitles?.let { said -> choosingFrom?.let { from -> Clips.chosen(said.lines.size, from, choosingTo ?: from) } }
     val duration = lengthMs.takeIf { it > 0 }
     val effectiveCutDurationMs = lengthMs.takeIf { it > 0L } ?: subtitles?.lines?.lastOrNull()?.end ?: 0L
+    // Nothing is offered for a video with too little speech to leave any of it out
+    val spokenMs = remember(subtitles, chapters) { subtitles?.let { CutEngine.spokenMs(it.lines, chapters) } ?: 0L }
+    val longestCut = longestCutMs(spokenMs)
+    val offersCut = longestCut != null || activeCut != null
     val displayedCut = if (showCutSheet) previewCut else activeCut
 
     LaunchedEffect(runningCut, subtitles, chapters, effectiveCutDurationMs) {
@@ -718,9 +722,10 @@ private fun PlayerScreenContent(
     fun openCutSheet() {
         val lines = subtitles?.lines ?: return
         val totalMs = effectiveCutDurationMs
+        val longestMs = longestCut ?: CutEngine.MIN_TARGET_MS
         if (totalMs <= 0L) return
-        val initialTarget = activeCut?.targetDurationMs?.coerceIn(minOf(CutEngine.MIN_TARGET_MS, totalMs), totalMs)
-            ?: defaultCutTargetMs(totalMs)
+        val initialTarget = activeCut?.targetDurationMs?.coerceIn(CutEngine.MIN_TARGET_MS, longestMs)
+            ?: defaultCutTargetMs(spokenMs, longestMs)
         dialTargetMs = initialTarget
         previewCut = activeCut?.takeIf { it.targetDurationMs == initialTarget }
             ?: CutEngine.build(lines = lines, chapters = chapters, videoDurationMs = totalMs, targetDurationMs = initialTarget)
@@ -898,7 +903,7 @@ private fun PlayerScreenContent(
                         onChapters = { showChapters = true },
                         onShare = { share(app, task) },
                         onSettings = { showSettings = true },
-                        hasSubtitles = subtitles != null,
+                        offersCut = offersCut,
                         hasActiveCut = activeCut != null,
                         onCut = ::openCutSheet,
                     )
@@ -964,7 +969,7 @@ private fun PlayerScreenContent(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
-                    if (chapters.isNotEmpty() || clips.isNotEmpty() || subtitles != null) {
+                    if (chapters.isNotEmpty() || clips.isNotEmpty() || offersCut) {
                         @OptIn(ExperimentalLayoutApi::class)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -979,7 +984,7 @@ private fun PlayerScreenContent(
                                 )
                             }
                             if (clips.isNotEmpty()) ClipsButton(count = clips.size, onClick = { showClips = true })
-                            if (subtitles != null) CutButton(activePlan = activeCut, onClick = ::openCutSheet)
+                            if (offersCut) CutButton(activePlan = activeCut, onClick = ::openCutSheet)
                         }
                     }
                 }
@@ -1412,6 +1417,7 @@ private fun PlayerScreenContent(
         if (lines != null && currentPreview != null && effectiveCutDurationMs > 0L) {
             CutSheet(
                 videoDurationMs = effectiveCutDurationMs,
+                longestMs = longestCut ?: CutEngine.MIN_TARGET_MS,
                 targetMs = dialTargetMs,
                 plan = currentPreview,
                 onTargetChange = { nextTargetMs ->
@@ -1446,6 +1452,7 @@ private fun PlayerScreenContent(
                     previewCut = null
                     showCutSheet = false
                     controller?.sendCustomCommand(PlaybackCommands.CLEAR_TIME_CUT, Bundle.EMPTY)
+                    controller?.play()
                 },
                 onDismiss = {
                     previewCut = null
@@ -1643,7 +1650,7 @@ internal fun FullScreenTopBar(
     onShare: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    hasSubtitles: Boolean = false,
+    offersCut: Boolean = false,
     hasActiveCut: Boolean = false,
     onCut: () -> Unit = {},
 ) {
@@ -1683,10 +1690,10 @@ internal fun FullScreenTopBar(
                 }
             }
         }
-        if (hasSubtitles) {
-            RoundButton(onClick = onCut, label = "I have…") {
+        if (offersCut) {
+            RoundButton(onClick = onCut, label = "Short version") {
                 Icon(
-                    ChayaIcons.History,
+                    ChayaIcons.FastForward,
                     contentDescription = null,
                     tint = if (hasActiveCut) StageAmber else NightInk,
                     modifier = Modifier.size(20.dp),

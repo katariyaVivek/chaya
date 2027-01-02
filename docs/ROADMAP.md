@@ -131,9 +131,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 
 ## Merged since 0.6.0
 
-- **Smaller Android APK with on-demand torrent engine.** Done: native libraries are compressed in the APK and
-  `libtorrent4j`'s native library is fetched once (~6 MB, verified by pinned SHA-256) through a shared `parts/`
-  module the first time a torrent is saved or resumed, cutting the `arm64-v8a` APK under 40 MB with a CI size cap.
+- **Ask the Library a question, on the phone.** Done: a question typed in the Library's search box finds up to five
+  moments in the saved videos' subtitles, on the phone and with no key, each playing from just before the line that
+  answers it. *Answer with AI* under them asks the person's own AI model for a short answer, every sentence pointing to a
+  moment; it says what it sends, and nothing else sends anything.
 - **Saying when a newer Chaya is out, on the phone.** Done: once a day after opening, Chaya asks GitHub Releases
   ([#500](https://github.com/katariyaVivek/chaya/pull/500)), shows a signal dot on Home's Settings button and a plain
   row in Settings that opens the release page in the phone's browser, and documents it in the privacy policy.
@@ -141,6 +142,9 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   *Said in videos* sheet opens a full-screen Stage Night clipped playlist reel in one Media3 `ExoPlayer`, interleaved
   across videos, trimmed to per-word timestamps (with 200 ms padding) when saved or subtitle line bounds otherwise,
   with swipe navigation and tap-to-open-full-video. Exporting the reel as an MP4 supercut is not yet supported.
+- **Smaller Android APK with on-demand torrent engine.** Done: native libraries are compressed in the APK and
+  `libtorrent4j`'s native library is fetched once (~6 MB, verified by pinned SHA-256) through a shared `parts/`
+  module the first time a torrent is saved or resumed, cutting the `arm64-v8a` APK under 40 MB with a CI size cap.
 - **TinyASR for subtitles, on the phone** ([#512](https://github.com/katariyaVivek/chaya/pull/512)). Done: *Make
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
   English in it among them. Next: try it on real phones (speed, battery), and on Windows.
@@ -148,10 +152,9 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   full one is offered on Windows; Parakeet Ultra replaces Parakeet v3 on the phone. Whisper's Tiny and Base (the phone)
   and Tiny, Small, Medium and Large v3 (Windows) are gone; Large v3 Turbo stays for every other language. Next: try Nano
   and Parakeet Ultra on real phones (speed, memory, battery).
-- **Time-fitted video cuts on the phone.** Done: pick an available duration in the player (*I have…*) to build an
-  on-device cut from the video's subtitles and chapters, preview kept vs. skipped segments live on the seek bar,
-  restore any dimmed gap with a tap, and jump across skipped passages through `PlaybackService` in full screen,
-  picture-in-picture, and with the screen off.
+- **A short version of a long talk, on the phone.** Done: *Short version* in the player plays the most important spoken
+  parts of a video with subtitles, for as long as the person chooses, and skips the rest, in full screen, in
+  picture-in-picture and with the screen off. What stays shows on the seek bar, and a tap puts a part back.
 - **Live HLS past-window clipping, on Windows.** Done: when a browsed page plays a live HLS stream, the browser bar
   shows a *Live* badge and a one-press pill (*Save the last 2 minutes*, or the stream's actual retained window when
   shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live

@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +96,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.chaya.app.ask.AnswerState
+import com.chaya.app.ask.AskPanel
+import com.chaya.app.ask.AskQuery
+import com.chaya.app.ask.AskUiState
+import com.chaya.app.ask.GroundedAnswer
+import com.chaya.app.ask.SpokenMoment
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
@@ -150,6 +157,7 @@ import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
 import com.chaya.app.ui.theme.tabular
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -201,6 +209,9 @@ fun DownloadsScreen(
         files = viewModel.files,
         snackbarHostState = snackbarHostState,
         searchLines = viewModel::searchLines,
+        askMoments = viewModel::askMoments,
+        answerQuestion = viewModel::answerQuestion,
+        answerService = viewModel::answerService,
         actions = DownloadActions(
             pause = viewModel::pause,
             resume = viewModel::resume,
@@ -321,6 +332,18 @@ internal fun DownloadsContent(
      * as [LineSearch.Reach] says; none where the Library is shown on its own (tests).
      */
     searchLines: (suspend (String, List<DownloadTask>, Set<Long>, LineSearch.Reach) -> LineSearch.Results)? = null,
+    /**
+     * Ranks up to five 20 to 60 second spoken moments answering a plain-word question across the
+     * finished downloads visible under active Library filters.
+     */
+    askMoments: (suspend (String, List<DownloadTask>, Set<Long>) -> List<SpokenMoment>)? = null,
+    /**
+     * Optionally synthesizes a citation-verified grounded answer from the user's configured AI
+     * model. Asked only when the person presses *Answer with AI*: never while typing, nor by the keyboard's Search.
+     */
+    answerQuestion: (suspend (String, List<SpokenMoment>) -> GroundedAnswer?)? = null,
+    /** The service [answerQuestion] would send to, as a sentence names it; null when none is ready. */
+    answerService: (suspend () -> String?)? = null,
 ) {
     var filterIndex by rememberSaveable { mutableIntStateOf(0) }
     val filter = DownloadFilter.entries[filterIndex]
@@ -335,13 +358,20 @@ internal fun DownloadsContent(
     val shows = if (grid) DownloadFilter.DONE else filter
     val kept = remember(tasks, narrowed, shows) { narrowed.keep(tasks.filter { shows.shows(it.state) }) }
     // What is said in the saved videos, searched as the words are typed: the videos the kind and site leave in view
+    val asking = searching && AskQuery.isQuestion(query)
     var said by remember { mutableStateOf(LineSearch.Results()) }
     var saidOpen by rememberSaveable { mutableStateOf(false) }
+    var askState by remember { mutableStateOf<AskUiState>(AskUiState.Idle) }
+    var askGeneration by remember { mutableIntStateOf(0) }
+    var aiJob by remember { mutableStateOf<Job?>(null) }
+    val askScope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+
     // A title that holds the words says they are spelt as meant: nothing said is guessed at then
     val reach = if (kept.items.isNotEmpty() && !kept.closest) LineSearch.Reach.AS_TYPED else LineSearch.Reach.CLOSEST
-    LaunchedEffect(searchLines, searching, query, kind, site, tasks, reach) {
+    LaunchedEffect(searchLines, searching, asking, query, kind, site, tasks, reach) {
         val find = searchLines
-        if (find == null || !searching || query.isBlank()) {
+        if (find == null || !searching || asking || query.isBlank()) {
             said = LineSearch.Results()
             return@LaunchedEffect
         }
@@ -350,6 +380,44 @@ internal fun DownloadsContent(
         val finished = tasks.filter { it.state == DownloadState.COMPLETED }
         val among = LibraryFilter(kind, site).keep(finished).items.map { it.id }.toSet()
         said = find(query, finished, among, reach)
+    }
+
+    // Plain-word questions: rank spoken moments off the main thread after a typing pause,
+    // dropping stale results and NEVER calling the AI model while typing.
+    // Keyed on the finished downloads, not on every one: another download's progress, several times a second, would
+    // otherwise start the question over and drop its answer.
+    val finishedTasks = remember(tasks) { tasks.filter { it.state == DownloadState.COMPLETED } }
+    LaunchedEffect(askMoments, asking, query, kind, site, finishedTasks) {
+        aiJob?.cancel()
+        aiJob = null
+        val gen = ++askGeneration
+        val rank = askMoments
+        if (rank == null || !asking) {
+            askState = AskUiState.Idle
+            return@LaunchedEffect
+        }
+        askState = AskUiState.Searching
+        delay(SEARCH_PAUSE_MS)
+        val among = LibraryFilter(kind, site).keep(finishedTasks).items.map { it.id }.toSet()
+        val moments = rank(query, finishedTasks, among)
+        val service = if (moments.isEmpty()) null else answerService?.invoke()
+        if (gen != askGeneration) return@LaunchedEffect
+        askState = if (moments.isEmpty()) AskUiState.NoMatch else AskUiState.Moments(moments, service)
+    }
+
+    // Answer with AI, the only thing here that sends anything: the moments shown, for the question they were found for
+    fun answerWithAi() {
+        val shown = askState as? AskUiState.Moments ?: return
+        val answer = answerQuestion ?: return
+        if (shown.service == null || shown.answerState == AnswerState.Loading) return
+        val gen = askGeneration
+        val asked = query
+        askState = shown.copy(answerState = AnswerState.Loading)
+        aiJob = askScope.launch {
+            val answered = answer(asked, shown.moments)
+            if (gen != askGeneration) return@launch
+            askState = shown.copy(answerState = answered?.let(AnswerState::Ready) ?: AnswerState.Failed)
+        }
     }
     val sections = remember(kept, filter) { groupDownloads(kept.items, filter) }
     val items = remember(kept) { libraryItems(kept.items) }
@@ -434,9 +502,18 @@ internal fun DownloadsContent(
                             modifier = Modifier.padding(horizontal = PageMargin).padding(bottom = 4.dp),
                         )
                     }
-                    if (searching) SearchField(query, onChange = { query = it }, placeholder = "Search titles and what's said")
-                    if (searching && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
-                    if (kept.closest && (if (grid) items else sections).isNotEmpty()) ClosestNote()
+                    if (searching) {
+                        SearchField(
+                            query = query,
+                            onChange = { query = it },
+                            placeholder = "Ask or search your library",
+                            // Everything is found as it is typed, so Search only puts the keyboard away
+                            onSearch = { keyboard?.hide() },
+                            onClear = { query = "" },
+                        )
+                    }
+                    if (searching && !asking && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
+                    if (!asking && kept.closest && (if (grid) items else sections).isNotEmpty()) ClosestNote()
                     NarrowRow(
                         // Which are still going is the list's to follow; the grid holds only what is finished
                         filter = filter.takeUnless { grid },
@@ -466,6 +543,53 @@ internal fun DownloadsContent(
                     .padding(padding)
             ) {
                 when {
+                    asking -> {
+                        val reducedMotion = LocalReducedMotion.current
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = if (onPlace != null) 120.dp else 24.dp),
+                        ) {
+                            // A title that holds the words is an answer of its own: nothing says there is none above it
+                            val titled = sections.isNotEmpty() && !kept.closest
+                            if (askState != AskUiState.NoMatch || !titled) {
+                                item(key = "ask-panel") {
+                                    AskPanel(
+                                        state = askState,
+                                        onPlayMoment = { moment -> actions.playAt(moment.videoId, moment.playAtMs) },
+                                        onAnswer = ::answerWithAi,
+                                    )
+                                }
+                            }
+                            if (sections.isNotEmpty()) {
+                                item(key = "ask-library-heading") {
+                                    SectionLabel("Saved in Library", Modifier.padding(horizontal = PageMargin))
+                                }
+                                sections.forEach { section ->
+                                    items(section.items, key = { "ask-task:${it.id}" }) { task ->
+                                        val subtitleStage = subtitleRowStage(task, speechStates[task.id], translationStates[task.id])
+                                        SwipeableDownloadCard(
+                                            task = task,
+                                            files = files,
+                                            subtitleStage = subtitleStage,
+                                            modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                                            onPause = { actions.pause(task.id) },
+                                            onResume = { actions.resume(task.id) },
+                                            onCancel = { actions.cancel(task.id) },
+                                            onDelete = { actions.delete(listOf(task)) },
+                                            onOpen = { actions.open(task) },
+                                            onView = { openTask(task) },
+                                            onPlay = { actions.play(task.id) },
+                                            onSaveAsFile = { actions.saveAsFile(task.id) },
+                                            onShare = { actions.share(listOf(task)) },
+                                            onStopPipeline = { actions.stopPipeline(task.id) },
+                                            onRetryPipeline = { actions.retryPipeline(task.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     grid && items.isEmpty() -> EmptyDownloads(
                         filter = DownloadFilter.DONE,
                         hasAnyDownloads = tasks.isNotEmpty(),

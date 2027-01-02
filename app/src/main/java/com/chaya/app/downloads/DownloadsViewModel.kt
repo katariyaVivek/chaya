@@ -11,6 +11,14 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chaya.app.ChayaApplication
+import com.chaya.app.ai.AiResult
+import com.chaya.app.ai.AiService
+import com.chaya.app.ai.Endpoint
+import com.chaya.app.ask.AskAnswerer
+import com.chaya.app.ask.AskVideo
+import com.chaya.app.ask.GroundedAnswer
+import com.chaya.app.ask.PassageIndex
+import com.chaya.app.ask.SpokenMoment
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.OwnVideos
@@ -210,6 +218,9 @@ class DownloadsViewModel @JvmOverloads constructor(
         const val UNDO_MARGIN_MS = 1_000L
     }
 
+    private val passageIndex: PassageIndex by lazy { PassageIndex(File(app.filesDir, "subtitles")) }
+    private val askAnswerer: AskAnswerer by lazy { AskAnswerer(app.aiClient) }
+
     /**
      * The lines said in [videos] (finished downloads, in the Library's order) that hold every word of [query], among
      * those whose ids are in [among]; when none does and [reach] allows it, the nearest. The index looks again at the
@@ -221,6 +232,40 @@ class DownloadsViewModel @JvmOverloads constructor(
             lines.keepUp(videos.map { LineSearch.Video(it.id, displayTitle(it)) }, SystemClock.elapsedRealtime())
             lines.search(query, among, reach)
         }
+
+    /**
+     * Ranks up to five 20 to 60 second spoken moments answering [query] across finished [videos]
+     * restricted to [among]. Runs off the main thread on [Dispatchers.Default].
+     */
+    suspend fun askMoments(query: String, videos: List<DownloadTask>, among: Set<Long>): List<SpokenMoment> =
+        withContext(Dispatchers.Default) {
+            passageIndex.keepUp(videos.map { AskVideo(it.id, displayTitle(it)) }, SystemClock.elapsedRealtime())
+            passageIndex.search(query, among)
+        }
+
+    /** The person's AI service, its model and the address with its key; null when one of them is missing. */
+    private fun answerModel(): Triple<AiService, String, Endpoint>? {
+        val settings = app.aiKeys.settings
+        val service = settings.service() ?: return null
+        val model = settings.model?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val endpoint = (app.aiKeys.endpoint(settings) as? AiResult.Done)?.value ?: return null
+        return Triple(service, model, endpoint)
+    }
+
+    /** Who *Answer with AI* would send to, as a sentence names it; null when no AI model is ready, so it isn't offered. */
+    suspend fun answerService(): String? = withContext(Dispatchers.IO) {
+        answerModel()?.let { (service) -> if (service.id == AiService.CUSTOM) "the service you set up" else service.name }
+    }
+
+    /**
+     * A short answer to [query] from the person's own AI model, every sentence of it pointing to one of [moments]; null
+     * when there is none. Sends the question and the words of the moments, so only *Answer with AI* may call it.
+     */
+    suspend fun answerQuestion(query: String, moments: List<SpokenMoment>): GroundedAnswer? {
+        if (moments.isEmpty()) return null
+        val (_, model, endpoint) = withContext(Dispatchers.IO) { answerModel() } ?: return null
+        return askAnswerer.answer(endpoint, model, query, moments)
+    }
 
     /**
      * Lists the video or sound at [uri], picked from the phone's files, in the Library: Chaya keeps the right to read

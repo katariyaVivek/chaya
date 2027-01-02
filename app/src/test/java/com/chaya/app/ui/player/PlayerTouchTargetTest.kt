@@ -182,21 +182,21 @@ class PlayerTouchTargetTest {
                 }
             }
         }
-        composeRule.onNodeWithText("I have…")
+        composeRule.onNodeWithText("Short version")
             .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
     }
 
     @Test
-    fun `FullScreenTopBar I have button measures at least 48dp`() {
+    fun `FullScreenTopBar Short version button measures at least 48dp`() {
         composeRule.setContent {
             ChayaTheme(darkTheme = true) {
                 FullScreenTopBar(
                     title = "Sample Talk",
                     chapterTitle = { "Intro" },
                     canShare = true,
-                    hasSubtitles = true,
+                    offersCut = true,
                     hasActiveCut = true,
                     onCut = {},
                     onClose = {},
@@ -206,7 +206,7 @@ class PlayerTouchTargetTest {
                 )
             }
         }
-        composeRule.onNodeWithContentDescription("I have…")
+        composeRule.onNodeWithContentDescription("Short version")
             .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
