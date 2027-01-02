@@ -153,16 +153,17 @@ def _raw(address):
 
 
 def _fetch(address):
-    with requests.get(address, headers=s._HEADERS, timeout=(5, 15), stream=True, allow_redirects=False) as answer:
-        if answer.status_code == 404:
-            raise NotAPlugin('There is no such file')
-        if answer.status_code != 200:
-            raise s._Refused(answer.status_code)
-        source = b''
-        for piece in answer.iter_content(65536):
-            source += piece
-            if len(source) > _MOST_BYTES:
-                raise NotAPlugin('Too long for a plugin')
+    with s._public_session() as session:
+        with session.get(address, headers=s._HEADERS, timeout=(5, 15), stream=True, allow_redirects=False) as answer:
+            if answer.status_code == 404:
+                raise NotAPlugin('There is no such file')
+            if answer.status_code != 200:
+                raise s._Refused(answer.status_code)
+            source = b''
+            for piece in answer.iter_content(65536):
+                source += piece
+                if len(source) > _MOST_BYTES:
+                    raise NotAPlugin('Too long for a plugin')
     return source
 
 

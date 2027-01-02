@@ -1,9 +1,12 @@
 """Flat listing of YouTube playlists and channels, with a stand-in for yt-dlp (no network)."""
 import json
+import socket
 
+import pytest
 from yt_dlp.utils import DownloadError, GeoRestrictedError
 
-from chaya_engine import playlists
+from chaya_engine import cli, playlists, search
+from test_search import _start_local_server
 
 
 class FakeYdl:
@@ -331,3 +334,190 @@ def test_a_playlist_yt_dlp_gives_up_for_its_video_is_unavailable_and_the_video_i
 
     assert summary['error']['kind'] == 'unavailable'
     assert not out.exists()
+
+
+@pytest.mark.parametrize('bad_url', ['https://[::1', 'https://[::1/playlist?list=PL123', 'https://user:pw@[::1?k=1#f'])
+def test_malformed_url_is_unsupported_never_a_crash(tmp_path, capsys, bad_url):
+    assert playlists.is_youtube_url(bad_url) is False
+
+    out, stop = tmp_path / 'playlist.jsonl', tmp_path / 'stop'
+    direct = json.loads(playlists.list_playlist(bad_url, str(tmp_path), str(out), str(stop)))
+    assert direct['error']['kind'] == 'unsupported'
+    assert 'user' not in direct['error']['detail'] and 'pw' not in direct['error']['detail']
+
+    assert cli.main(['playlist', bad_url, '--cache', str(tmp_path), '--out', str(out), '--stop', str(stop)]) == 0
+    via_cli = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert via_cli['error']['kind'] == 'unsupported'
+
+
+def test_unsupported_url_error_scrubs_credentials_query_and_fragment(tmp_path, capsys):
+    raw_url = 'https://alice:s3cr3t@vimeo.com/channels/staffpicks?token=xyz#section'
+    out, stop = tmp_path / 'playlist.jsonl', tmp_path / 'stop'
+
+    direct = json.loads(playlists.list_playlist(raw_url, str(tmp_path), str(out), str(stop)))
+    assert direct['error']['kind'] == 'unsupported'
+    detail = direct['error']['detail']
+    assert 'https://vimeo.com/channels/staffpicks' in detail
+    for secret in ('alice', 's3cr3t', 'token=xyz', '#section'):
+        assert secret not in detail
+
+    assert cli.main(['playlist', raw_url, '--cache', str(tmp_path), '--out', str(out), '--stop', str(stop)]) == 0
+    via_cli = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert via_cli['error']['kind'] == 'unsupported'
+    for secret in ('alice', 's3cr3t', 'token=xyz', '#section'):
+        assert secret not in via_cli['error']['detail']
+
+
+def test_thumbnails_drop_non_https_and_local_hosts_without_dns_per_video(tmp_path, monkeypatch):
+    def no_dns(*args, **kwargs):
+        raise AssertionError('playlist thumbnail validation must not run DNS per video')
+
+    monkeypatch.setattr(socket, 'getaddrinfo', no_dns)
+    info = {
+        '_type': 'playlist',
+        'title': 'Thumbnails',
+        'entries': [
+            {'id': 'v1', 'title': 'Good', 'thumbnail': 'https://i.ytimg.com/vi/v1/hqdefault.jpg'},
+            {'id': 'v2', 'title': 'Plain HTTP', 'thumbnail': 'http://i.ytimg.com/vi/v2/hqdefault.jpg'},
+            {'id': 'v3', 'title': 'Loopback IP', 'thumbnail': 'https://127.0.0.1/t.jpg'},
+            {'id': 'v4', 'title': 'Private IP', 'thumbnail': 'https://192.168.1.1/t.jpg'},
+            {'id': 'v5', 'title': 'Link local', 'thumbnail': 'https://169.254.169.254/t.jpg'},
+            {'id': 'v6', 'title': 'IPv6 loopback', 'thumbnail': 'https://[::1]/t.jpg'},
+            {'id': 'v7', 'title': 'Localhost name', 'thumbnail': 'https://localhost/t.jpg'},
+            {'id': 'v8', 'title': 'Dot local', 'thumbnail': 'https://router.local/t.jpg'},
+            {'id': 'v9', 'title': 'Short IPv4', 'thumbnail': 'https://127.1/t.jpg'},
+            {'id': 'v10', 'title': 'Malformed IPv6', 'thumbnail': 'https://[::1/t.jpg'},
+            {'id': 'v11', 'title': 'File scheme', 'thumbnail': 'file:///etc/passwd'},
+        ],
+    }
+
+    summary, out, _ = _list(tmp_path, 'https://www.youtube.com/playlist?list=PLthumb', result=info)
+    assert summary == {'count': 11, 'skipped': 0, 'title': 'Thumbnails'}
+    thumbs = {e['id']: e['thumbnail'] for e in (json.loads(line) for line in out.read_text(encoding='utf-8').splitlines())}
+    assert thumbs == {
+        'v1': 'https://i.ytimg.com/vi/v1/hqdefault.jpg',
+        **{f'v{n}': None for n in range(2, 12)},
+    }
+
+
+def test_list_playlist_restricts_allowed_extractors_and_open_rejects_bad_redirects(tmp_path):
+    seen = {}
+    info = {'_type': 'playlist', 'title': 'Allowed', 'entries': [{'id': 'a1', 'title': 'One'}]}
+    summary, _, _ = _list(tmp_path, 'https://www.youtube.com/playlist?list=PL123', result=info, seen=seen)
+    assert summary['count'] == 1
+    allowed = seen['options'].get('allowed_extractors')
+    assert allowed is not None
+    assert 'generic' not in [name.lower() for name in allowed]
+    assert set(name.lower() for name in allowed) >= {'youtube:tab', 'youtube:playlist', 'youtubeytbe'}
+
+    # _open must refuse redirects to non-YouTube URLs or disallowed ie_keys without following them.
+    bad_redirects = [
+        {'_type': 'url', 'url': 'http://127.0.0.1:8080/admin', 'ie_key': 'YoutubeTab'},
+        {'_type': 'url_transparent', 'url': 'https://evil.example/playlist?list=PL1', 'ie_key': 'YoutubeTab'},
+        {'_type': 'url', 'url': 'https://www.youtube.com/playlist?list=PL1', 'ie_key': 'Generic'},
+        {'_type': 'url', 'url': 'https://www.youtube.com/playlist?list=PL1', 'ie_key': None},
+        {'_type': 'url', 'url': 'https://www.youtube.com/playlist?list=PL1', 'ie_key': 'Vimeo'},
+        {'_type': 'url', 'url': 'https://www.youtube.com/watch?v=abc', 'ie_key': 'Youtube'},
+    ]
+    for idx, bad in enumerate(bad_redirects):
+        sub = tmp_path / f'bad_{idx}'
+        sub.mkdir()
+        redirect_seen = {}
+        res, out, _ = _list(sub, 'https://www.youtube.com/playlist?list=PL123', result=bad, seen=redirect_seen)
+        assert res['error']['kind'] == 'unavailable', bad
+        assert len(redirect_seen['urls']) == 1, f'redirect must not be followed: {bad}'
+        assert not out.exists()
+
+
+@pytest.mark.parametrize('address', [
+    'https://www.youtube.com/@creator',
+    'https://www.youtube.com/channel/UC1234567890',
+    'https://www.youtube.com/c/SomeChannel',
+    'https://www.youtube.com/user/OldUser',
+])
+def test_channel_address_forms_still_list_with_restricted_extractors(tmp_path, monkeypatch, address):
+    asked = []
+
+    def read(ie, url):
+        asked.append(url)
+        video = ie.url_result('https://www.youtube.com/watch?v=vid00000001', 'Youtube', 'vid00000001', 'Upload')
+        return ie.playlist_result([video], 'UC1234567890', 'Channel')
+
+    summary, out = _list_with_yt_dlp(tmp_path, monkeypatch, address, read)
+    assert summary == {'count': 1, 'skipped': 0, 'title': 'Channel'}
+    assert len(asked) == 1 and asked[0].endswith('/videos')
+    assert json.loads(out.read_text(encoding='utf-8'))['id'] == 'vid00000001'
+
+
+def test_list_playlist_uses_public_reader_blocks_local_and_redirect_and_ignores_proxy_and_netrc(
+    tmp_path, monkeypatch, capsys
+):
+    from yt_dlp.extractor.youtube import YoutubeTabIE
+
+    proxy, proxy_asked = _start_local_server('127.0.0.1', status_code=200, body=b'proxied')
+    local, local_asked = _start_local_server('127.0.0.2', status_code=200, body=b'secret')
+    hop, hop_asked = _start_local_server(
+        '127.0.0.1', status_code=302, body=b'',
+        headers={'Location': f'http://127.0.0.2:{local.server_port}/secret'},
+    )
+    netrc = tmp_path / 'netrc'
+    netrc.write_text(
+        'machine 127.0.0.1 login alice password secret\n'
+        'machine 127.0.0.2 login bob password secret\n'
+        'machine www.youtube.com login carol password secret\n'
+    )
+    netrc.chmod(0o600)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setenv('NETRC', str(netrc))
+        # Treat 127.0.0.1 (our stand-in public hop) as public, 127.0.0.2 as local.
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+
+        # 1. Direct local address: yt-dlp tries to fetch http://127.0.0.2:<port>/direct through its request director.
+        def fetch_direct(ie, _url):
+            ie._download_webpage(f'http://127.0.0.2:{local.server_port}/direct', 'PLdirect')
+            return ie.playlist_result([], 'PLdirect', 'Direct')
+
+        monkeypatch.setattr(YoutubeTabIE, '_real_extract', fetch_direct)
+        out, stop = tmp_path / 'direct.jsonl', tmp_path / 'stop'
+        direct_res = json.loads(playlists.list_playlist(
+            'https://www.youtube.com/playlist?list=PLdirect', str(tmp_path), str(out), str(stop)))
+        assert 'error' in direct_res
+        assert cli.main(['playlist', 'https://www.youtube.com/playlist?list=PLdirect',
+                         '--cache', str(tmp_path), '--out', str(out), '--stop', str(stop)]) == 0
+        cli_direct = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert 'error' in cli_direct
+        assert proxy_asked == []
+        assert local_asked == []
+
+        # 2. Redirect from public (127.0.0.1) to local (127.0.0.2), with NETRC set for both hosts.
+        def fetch_redirect(ie, _url):
+            ie._download_webpage(f'http://127.0.0.1:{hop.server_port}/hop', 'PLhop')
+            return ie.playlist_result([], 'PLhop', 'Hop')
+
+        monkeypatch.setattr(YoutubeTabIE, '_real_extract', fetch_redirect)
+        hop_out = tmp_path / 'hop.jsonl'
+        hop_res = json.loads(playlists.list_playlist(
+            'https://www.youtube.com/playlist?list=PLhop', str(tmp_path), str(hop_out), str(stop)))
+        assert 'error' in hop_res
+        assert cli.main(['playlist', 'https://www.youtube.com/playlist?list=PLhop',
+                         '--cache', str(tmp_path), '--out', str(hop_out), '--stop', str(stop)]) == 0
+        cli_hop = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert 'error' in cli_hop
+        assert hop_asked, 'the public hop server must have been reached directly'
+        assert all('Authorization' not in req['headers'] for req in hop_asked)
+        assert proxy_asked == []
+        assert local_asked == []
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        local.shutdown()
+        local.server_close()
+        hop.shutdown()
+        hop.server_close()
+

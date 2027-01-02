@@ -602,11 +602,12 @@ def _public_session():
 
 
 def _fetch(url, params=None, body=None):
-    with requests.request('POST' if body else 'GET', url, params=params, json=body, headers=_HEADERS, timeout=_TIMEOUT,
-                          stream=True) as answer:
-        if answer.status_code != 200:
-            raise _Refused(answer.status_code)
-        return _body(answer).decode('utf-8', 'replace')
+    with _public_session() as session:
+        with session.request('POST' if body else 'GET', url, params=params, json=body, headers=_HEADERS,
+                             timeout=_TIMEOUT, stream=True) as answer:
+            if answer.status_code != 200:
+                raise _Refused(answer.status_code)
+            return _body(answer).decode('utf-8', 'replace')
 
 
 def _body(answer):

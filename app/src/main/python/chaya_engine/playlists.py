@@ -9,12 +9,12 @@ import os
 import re
 from urllib.parse import urlsplit, urlunsplit
 
-from yt_dlp import YoutubeDL
-
-from . import extract
+from . import extract, page_media, plugins
 
 _BARE_CHANNEL = re.compile(r'^/(?:@[^/]+|(?:channel|c|user)/[^/]+)$')
 _MOST_REDIRECTS = 5
+_ALLOWED_EXTRACTORS = ('youtube:tab', 'youtube:playlist', 'youtubeytbe', 'youtube')
+_ALLOWED_REDIRECT_IES = frozenset(('YoutubeTab', 'YoutubePlaylist', 'YoutubeYtBe'))
 _SKIPPED_LIVE_STATUSES = frozenset(('is_live', 'is_upcoming', 'post_live'))
 _SKIPPED_TITLES = frozenset(('[private video]', '[deleted video]', '[unavailable video]'))
 _SKIPPED_AVAILABILITIES = frozenset(('private', 'needs_auth', 'subscriber_only', 'premium_only'))
@@ -24,11 +24,26 @@ def is_youtube_url(url):
     """Whether [url] is an http(s) address on youtube.com (including subdomains) or youtu.be."""
     if not isinstance(url, str):
         return False
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
     if parts.scheme.lower() not in ('http', 'https'):
         return False
     host = (parts.hostname or '').lower()
     return host == 'youtube.com' or host.endswith('.youtube.com') or host == 'youtu.be'
+
+
+def _scrub_url(url):
+    """Strips embedded credentials, query strings, and fragments from [url] for error messages."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ''
+    if not parts.scheme or not parts.netloc:
+        return ''
+    host = parts.netloc.rsplit('@', 1)[-1]
+    return urlunsplit((parts.scheme, host, parts.path, '', ''))
 
 
 def normalize_url(url):
@@ -56,7 +71,9 @@ def list_playlist(url, cache_dir, out_path, stop_path, ydl_factory=None):
 
     cleaned = (url or '').strip()
     if not is_youtube_url(cleaned):
-        return json.dumps(extract._error_of('unsupported', f'Unsupported URL: {cleaned}'))
+        safe = _scrub_url(cleaned)
+        detail = f'Unsupported URL: {safe}' if safe else 'Unsupported URL'
+        return json.dumps(extract._error_of('unsupported', detail))
 
     target_url = normalize_url(cleaned)
     options = {
@@ -65,6 +82,7 @@ def list_playlist(url, cache_dir, out_path, stop_path, ydl_factory=None):
         'skip_download': True,
         'extract_flat': True,
         'noplaylist': False,
+        'allowed_extractors': list(_ALLOWED_EXTRACTORS),
         'socket_timeout': 20,
         'retries': 2,
         'extractor_retries': 2,
@@ -77,7 +95,7 @@ def list_playlist(url, cache_dir, out_path, stop_path, ydl_factory=None):
     skipped = 0
     title = None
     try:
-        with (ydl_factory or YoutubeDL)(options) as ydl:
+        with (ydl_factory or page_media.reader)(options) as ydl:
             info = _open(ydl, target_url)
             if os.path.exists(stop_path):
                 return json.dumps({'stopped': True, 'count': 0, 'skipped': 0, 'title': None})
@@ -116,10 +134,22 @@ def _open(ydl, url):
     for _ in range(_MOST_REDIRECTS):
         if not isinstance(info, dict) or info.get('_type') not in ('url', 'url_transparent'):
             return info
-        if info.get('ie_key') == 'Youtube' or not info.get('url'):
+        next_url = info.get('url')
+        ie_key = info.get('ie_key')
+        if not is_youtube_url(next_url) or ie_key not in _ALLOWED_REDIRECT_IES:
             return None
-        info = ydl.extract_info(info['url'], download=False, ie_key=info.get('ie_key'), process=False)
+        info = ydl.extract_info(next_url, download=False, ie_key=ie_key, process=False)
     return None
+
+
+def _public_https(url):
+    """[url] when it is an https:// address on a public host (without DNS per video); else None."""
+    if not isinstance(url, str) or not url.startswith('https://'):
+        return None
+    try:
+        return url if plugins._is_web(url) else None
+    except ValueError:
+        return None
 
 
 def _shape_entry(entry):
@@ -146,6 +176,6 @@ def _shape_entry(entry):
         'id': video_id,
         'title': title.strip(),
         'duration': duration,
-        'thumbnail': extract._best_thumbnail(entry),
+        'thumbnail': _public_https(extract._best_thumbnail(entry)),
         'url': f'https://www.youtube.com/watch?v={video_id}',
     }
