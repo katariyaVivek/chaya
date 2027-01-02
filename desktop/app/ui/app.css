@@ -382,7 +382,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .settings__speech { display: grid; gap: var(--space-1); max-width: 360px; }
 .models { display: grid; gap: 2px; margin: 0; padding: var(--space-half); border-radius: var(--radius-md); background: var(--wash); list-style: none; }
 .model { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: var(--radius-sm); }
-.model__pick {
+.model__pick,
+.model__gone {
   display: grid;
   gap: 2px;
   padding: var(--space-1);
@@ -392,8 +393,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   color: var(--muted);
   font: var(--text-md) / var(--leading-md) var(--font-ui);
   text-align: left;
-  cursor: pointer;
 }
+.model__pick { cursor: pointer; }
 .model__pick:hover { color: var(--text); }
 .model:has(.model__pick[aria-pressed="true"]) { background: var(--surface); box-shadow: var(--shadow); }
 .model__pick[aria-pressed="true"] { color: var(--text); }

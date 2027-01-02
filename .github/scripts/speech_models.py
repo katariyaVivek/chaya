@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEECH_MODELS_KT = ROOT / 'app' / 'src' / 'main' / 'java' / 'com' / 'chaya' / 'app' / 'speech' / 'SpeechModels.kt'
-MODELS_FOR_DEVICE_TESTS = ('TINY', 'PARAKEET', 'TINYASR_HI_MR_UR')
+MODELS_FOR_DEVICE_TESTS = ('NANO', 'PARAKEET', 'TINYASR_HI_MR_UR')
 
 
 @dataclass(frozen=True)
@@ -51,10 +51,6 @@ def _extract_enum_block(source_text: str, name: str) -> str:
 def parse_speech_models(kt_path: Path = SPEECH_MODELS_KT, models: tuple[str, ...] = MODELS_FOR_DEVICE_TESTS) -> list[PinnedModelFile]:
     """Extracts pinned model files (URL, size, SHA-256, relative path) from SpeechModels.kt."""
     text = kt_path.read_text(encoding='utf-8')
-    default_source_match = re.search(r'const\s+val\s+SOURCE\s*=\s*"([^"]+)"', text)
-    if not default_source_match:
-        raise ValueError('Could not find SpeechModels.SOURCE in SpeechModels.kt')
-    default_source = default_source_match.group(1).rstrip('/')
     model_file = r'ModelFile\(\s*"([^"]+)"\s*,\s*([0-9_]+)\s*,\s*"([0-9a-fA-F]{64})"\s*\)'
 
     pinned: list[PinnedModelFile] = []
@@ -62,7 +58,7 @@ def parse_speech_models(kt_path: Path = SPEECH_MODELS_KT, models: tuple[str, ...
         block = _extract_enum_block(text, model_name)
         source_match = re.search(r'source\s*=\s*"([^"]+)"', block)
         folder_match = re.search(r'folder\s*=\s*"([^"]*)"', block)
-        base_url = (source_match.group(1) if source_match else default_source).rstrip('/')
+        base_url = source_match.group(1).rstrip('/') if source_match else ''
         folder = folder_match.group(1).strip('/') if folder_match else ''
 
         files = re.findall(model_file, block)
@@ -78,6 +74,8 @@ def parse_speech_models(kt_path: Path = SPEECH_MODELS_KT, models: tuple[str, ...
             base_url = source_match.group(1).rstrip('/')
             folder = f"tinyasr-{files[0][0].removesuffix('.tzf.gz')}"
             files.append(voice_match.groups())
+        if not base_url:
+            raise ValueError(f'Could not find where SpeechModel.{model_name} comes from')
         for filename, raw_size, digest in files:
             size = int(raw_size.replace('_', ''))
             rel_path = f'{folder}/{filename}' if folder else filename

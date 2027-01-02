@@ -69,7 +69,7 @@ class SpeechTest {
 
     @Test
     fun `whisper cpp's JSON is read into segments and words`() {
-        val transcript = Transcript.parse(fixture("whisper-jfk.json"))!!
+        val transcript = WhisperJson.parse(fixture("whisper-jfk.json"))!!
         assertEquals("en", transcript.language)
         assertEquals(2, transcript.segments.size)
         val first = transcript.segments[0]
@@ -83,7 +83,7 @@ class SpeechTest {
 
     @Test
     fun `a word starts at its DTW time and ends at its punctuation or soon after`() {
-        val words = Transcript.parse(fixture("whisper-columbia.json"))!!.segments.flatMap { it.words }
+        val words = WhisperJson.parse(fixture("whisper-columbia.json"))!!.segments.flatMap { it.words }
         fun find(text: String) = words.first { it.text == text }
         assertEquals(1_820L to 2_880L, find("Americans,").let { it.start to it.end })
         assertEquals(3_580L, find("this").start)
@@ -95,7 +95,7 @@ class SpeechTest {
 
     @Test
     fun `a recorded speech comes out in short lines that follow it`() {
-        val transcript = Transcript.parse(fixture("whisper-columbia.json"))!!
+        val transcript = WhisperJson.parse(fixture("whisper-columbia.json"))!!
         val lines = transcript.lines()
         assertEquals(39, transcript.segments.size)
         assertTrue("${lines.size} lines", lines.size >= 70)
@@ -114,7 +114,7 @@ class SpeechTest {
 
     @Test
     fun `without DTW times lines are cut by whisper cpp's own`() {
-        val parsed = Transcript.parse(fixture("whisper-jfk.json"))!!
+        val parsed = WhisperJson.parse(fixture("whisper-jfk.json"))!!
         val transcript = parsed.copy(segments = parsed.segments + Segment(11_000, 12_000, "[BLANK_AUDIO]"))
         val lines = transcript.lines()
         assertEquals(
@@ -136,7 +136,7 @@ class SpeechTest {
         assertEquals(
             "a repeat right after is left out; the same line later is kept",
             listOf("We walked to the river.", "And then we sat down.", "The water was cold.", "And then we sat down."),
-            Transcript.parse(json)!!.segments.map { it.text },
+            WhisperJson.parse(json)!!.segments.map { it.text },
         )
     }
 
@@ -145,12 +145,12 @@ class SpeechTest {
         val json = "{\"result\": {\"language\": \"de\"}, \"transcription\": [{\"offsets\": {\"from\": 0, \"to\": 1000}," +
             "\"text\": \" Hallo\u0007\", \"tokens\": [{\"text\": \" Hallo\", \"offsets\": {\"from\": 0, \"to\": 900}," +
             "\"p\": -nan, \"t_dtw\": -1}]}]}"
-        val transcript = Transcript.parse(json)!!
+        val transcript = WhisperJson.parse(json)!!
         assertEquals("de", transcript.language)
         assertEquals("Hallo", transcript.segments[0].words[0].text)
         assertEquals(0f, transcript.segments[0].words[0].p)
-        assertNull(Transcript.parse("not json"))
-        assertNull(Transcript.parse("{\"result\": {}}"))
+        assertNull(WhisperJson.parse("not json"))
+        assertNull(WhisperJson.parse("{\"result\": {}}"))
     }
 
     // ── Lines ──
@@ -350,7 +350,7 @@ class SpeechTest {
               ]
             }]}
         """.trimIndent()
-        val transcript = Transcript.parse(json)!!
+        val transcript = WhisperJson.parse(json)!!
         assertEquals(
             listOf("我", "用", " ChatGPT", " 写", "了", "代码，", "对\uFFFD吧？"),
             transcript.segments[0].words.map { it.text },
@@ -365,7 +365,7 @@ class SpeechTest {
         for (case in parity.objList("parse_cases")) {
             val name = case.str("name")
             val raw = case.obj("json").toJsonString()
-            val parsed = Transcript.parse(raw) ?: error("$name: Transcript.parse returned null")
+            val parsed = WhisperJson.parse(raw) ?: error("$name: WhisperJson.parse returned null")
             assertEquals("$name: language", case.str("expected_language"), parsed.language)
             val expectedSegments = case.objList("expected_segments")
             assertEquals("$name: segment count", expectedSegments.size, parsed.segments.size)
@@ -451,7 +451,7 @@ class SpeechTest {
             val abbr = transcript("en", listOf(said("Acme Inc. shipped today.", 0, 250, 20)))
             assertEquals(listOf("Acme Inc. shipped today."), texts(SpeechLines.lines(abbr)))
 
-            // Consecutive repeat detection in Transcript.parse must fold "I" to "i" under tr-TR.
+            // Consecutive repeat detection in WhisperJson.parse must fold "I" to "i" under tr-TR.
             val json = """
                 {
                   "result": {"language": "en"},
@@ -467,7 +467,7 @@ class SpeechTest {
                   ]
                 }
             """.trimIndent()
-            val parsed = Transcript.parse(json)!!
+            val parsed = WhisperJson.parse(json)!!
             assertEquals(listOf("In India."), parsed.segments.map { it.text })
             assertEquals(listOf("In India."), texts(parsed.lines()))
         } finally {
@@ -501,11 +501,11 @@ class SpeechTest {
     @Test
     fun `a model is fetched once, carrying on from a part, and kept only when its sum is right`() = runTest {
         val model = ByteArray(10_000) { (it % 251).toByte() }
-        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model))
+        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model), server.url("/m/ggml-test.bin").toString())
         val dir = folder.newFolder()
         File(dir, "ggml-test.bin.part").writeBytes(model.copyOf(4_000))
         server.enqueue(MockResponse().setResponseCode(206).setBody(Buffer().write(model.copyOfRange(4_000, model.size))))
-        val models = SpeechModels(dir, source = server.url("/m").toString().trimEnd('/'))
+        val models = SpeechModels(dir)
         val file = models.fetchPinned(pin) { _, _ -> }
         assertTrue(file.readBytes().contentEquals(model))
         assertEquals("bytes=4000-", server.takeRequest().getHeader("Range"))
@@ -513,7 +513,7 @@ class SpeechTest {
         models.fetchPinned(pin) { _, _ -> }
         assertEquals(1, server.requestCount)
 
-        val wrong = SpeechModels.Pin("Wrong", "ggml-wrong.bin", model.size.toLong(), "0".repeat(64))
+        val wrong = SpeechModels.Pin("Wrong", "ggml-wrong.bin", model.size.toLong(), "0".repeat(64), server.url("/m/ggml-wrong.bin").toString())
         server.enqueue(MockResponse().setBody(Buffer().write(model)))
         val refused = runCatching { models.fetchPinned(wrong) { _, _ -> } }.exceptionOrNull()
         assertTrue("$refused", refused is ModelException)
@@ -524,12 +524,12 @@ class SpeechTest {
     @Test
     fun `https to http model redirect is refused even when injected client enables ssl redirects`() = runTest {
         val model = ByteArray(10_000) { (it % 251).toByte() }
-        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model))
         val dir = folder.newFolder()
         val httpsServer = MockWebServer()
         val httpTarget = MockWebServer()
         httpsServer.useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
         httpsServer.start()
+        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model), httpsServer.url("/m/ggml-test.bin").toString())
         httpTarget.start()
         try {
             // Explicitly enable followSslRedirects on the injected client to verify SpeechModels normalizes it.
@@ -539,7 +539,6 @@ class SpeechTest {
             val models = SpeechModels(
                 dir = dir,
                 client = permissiveClient,
-                source = httpsServer.url("/m").toString().trimEnd('/'),
                 mirror = httpsServer.url("/m").toString().trimEnd('/'),
             )
 
@@ -560,12 +559,12 @@ class SpeechTest {
             httpsServer.enqueue(
                 MockResponse()
                     .setResponseCode(302)
-                    .addHeader("Location", httpTarget.url("/${SpeechModel.TINY.file}").toString()),
+                    .addHeader("Location", httpTarget.url("/${SpeechModel.NANO.files.single().name}").toString()),
             )
-            val fetchError = runCatching { models.fetch(SpeechModel.TINY) { _, _ -> } }.exceptionOrNull()
+            val fetchError = runCatching { models.fetch(SpeechModel.NANO) { _, _ -> } }.exceptionOrNull()
             assertTrue("$fetchError", fetchError is ModelException)
             assertEquals("cleartext target must never be contacted via fetch()", 0, httpTarget.requestCount)
-            assertFalse(File(dir, "${SpeechModel.TINY.file}.part").exists())
+            assertFalse(File(dir, "${SpeechModel.NANO.files.single().name}.part").exists())
         } finally {
             httpsServer.shutdown()
             httpTarget.shutdown()
@@ -575,14 +574,14 @@ class SpeechTest {
     @Test
     fun `https to https model redirect succeeds and keeps the verified model`() = runTest {
         val model = ByteArray(10_000) { (it % 251).toByte() }
-        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model))
         val dir = folder.newFolder()
         val httpsServer = MockWebServer()
         httpsServer.useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
         httpsServer.start()
+        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model), httpsServer.url("/m/ggml-test.bin").toString())
         try {
             val client = LocalHttpsTestHelper.clientBuilder().build()
-            val models = SpeechModels(dir, client = client, source = httpsServer.url("/m").toString().trimEnd('/'))
+            val models = SpeechModels(dir, client = client)
             httpsServer.enqueue(
                 MockResponse()
                     .setResponseCode(302)
@@ -603,10 +602,10 @@ class SpeechTest {
         val model = ByteArray(10_000) { (it % 251).toByte() }
         val oversized = ByteArray(model.size + 4_096) { (it % 251).toByte() }
         val dir = folder.newFolder()
-        val models = SpeechModels(dir, source = server.url("/m").toString().trimEnd('/'))
+        val models = SpeechModels(dir)
 
         // 1. Fresh download with declared Content-Length > model.size is rejected before streaming.
-        val declaredPin = SpeechModels.Pin("Declared", "declared.bin", model.size.toLong(), sha(model))
+        val declaredPin = SpeechModels.Pin("Declared", "declared.bin", model.size.toLong(), sha(model), server.url("/m/declared.bin").toString())
         server.enqueue(MockResponse().setBody(Buffer().write(oversized)))
         var declaredProgressCalls = 0
         val declaredErr = runCatching { models.fetchPinned(declaredPin) { _, _ -> declaredProgressCalls++ } }.exceptionOrNull()
@@ -616,7 +615,7 @@ class SpeechTest {
         assertFalse(File(dir, "declared.bin.part").exists())
 
         // 2. Fresh chunked download (unknown Content-Length) exceeding model.size aborts before writing past model.size.
-        val chunkedPin = SpeechModels.Pin("Chunked", "chunked.bin", model.size.toLong(), sha(model))
+        val chunkedPin = SpeechModels.Pin("Chunked", "chunked.bin", model.size.toLong(), sha(model), server.url("/m/chunked.bin").toString())
         server.enqueue(MockResponse().setChunkedBody(Buffer().write(oversized), 2_048))
         var chunkedMaxDone = 0L
         val chunkedErr = runCatching {
@@ -628,7 +627,7 @@ class SpeechTest {
         assertFalse(File(dir, "chunked.bin.part").exists())
 
         // 3. Resumed .part with declared 206 Content-Length + offset > model.size is rejected before streaming.
-        val resumedDeclaredPin = SpeechModels.Pin("ResumedDeclared", "resumed-declared.bin", model.size.toLong(), sha(model))
+        val resumedDeclaredPin = SpeechModels.Pin("ResumedDeclared", "resumed-declared.bin", model.size.toLong(), sha(model), server.url("/m/resumed-declared.bin").toString())
         File(dir, "resumed-declared.bin.part").writeBytes(model.copyOf(4_000))
         val restOversized = ByteArray(model.size - 4_000 + 1) { (it % 251).toByte() }
         server.enqueue(MockResponse().setResponseCode(206).setBody(Buffer().write(restOversized)))
@@ -642,7 +641,7 @@ class SpeechTest {
         assertFalse(File(dir, "resumed-declared.bin.part").exists())
 
         // 4. Resumed .part with chunked 206 stream exceeding model.size aborts before writing past model.size.
-        val resumedChunkedPin = SpeechModels.Pin("ResumedChunked", "resumed-chunked.bin", model.size.toLong(), sha(model))
+        val resumedChunkedPin = SpeechModels.Pin("ResumedChunked", "resumed-chunked.bin", model.size.toLong(), sha(model), server.url("/m/resumed-chunked.bin").toString())
         File(dir, "resumed-chunked.bin.part").writeBytes(model.copyOf(4_000))
         val restChunkedOversized = ByteArray(model.size - 4_000 + 4_096) { (it % 251).toByte() }
         server.enqueue(MockResponse().setResponseCode(206).setChunkedBody(Buffer().write(restChunkedOversized), 2_048))
@@ -663,10 +662,10 @@ class SpeechTest {
     fun `making subtitles listens to each piece, shifts its times, and keeps the lines in the language heard`() = runBlocking {
         val dir = folder.newFolder()
         // The model, as if fetched before: only its size is looked at.
-        RandomAccessFile(File(dir, SpeechModel.TINY.file), "rw").use { it.setLength(SpeechModel.TINY.size) }
+        RandomAccessFile(File(dir, SpeechModel.NANO.files.single().name), "rw").use { it.setLength(SpeechModel.NANO.size) }
         val kept = mutableListOf<Triple<Long, String, List<SubtitleLine>>>()
         val languagesAsked = mutableListOf<String?>()
-        val jfk = fixture("whisper-jfk.json")
+        val jfk = WhisperJson.parse(fixture("whisper-jfk.json"))
         val scope = CoroutineScope(Dispatchers.IO)
         try {
             val jobs = SpeechJobs(
@@ -677,14 +676,14 @@ class SpeechTest {
                     onPiece(FloatArray(10), 300_000)
                     true
                 },
-                listen = { _, _, _, language, listener ->
+                listen = { _, _, language, heard, _ ->
                     languagesAsked += language
-                    listener.heard(50)
+                    heard(50)
                     jfk
                 },
                 keep = { id, language, lines -> kept += Triple(id, language, lines); true },
             )
-            jobs.start(12, Engine.OnPhone(SpeechModel.TINY), 600_000)
+            jobs.start(12, Engine.OnPhone(SpeechModel.NANO), 600_000)
             withTimeout(10_000) { jobs.states.first { it[12] == Making.Idle && kept.isNotEmpty() } }
             val (id, language, lines) = kept.single()
             assertEquals(12L to "en", id to language)

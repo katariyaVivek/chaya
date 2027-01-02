@@ -882,6 +882,8 @@ class ReducedMotionTest {
             mimeType = "video/mp4",
             state = DownloadState.PAUSED,
             title = "First clip",
+            // The list shows the newest first: left to the clock, a millisecond between the two swaps them
+            createdAt = 2_000,
         )
         val second = DownloadTask(
             id = 2L,
@@ -891,6 +893,7 @@ class ReducedMotionTest {
             mimeType = "video/mp4",
             state = DownloadState.PAUSED,
             title = "Second clip",
+            createdAt = 1_000,
         )
         var tasks by mutableStateOf(listOf(first, second))
         composeRule.mainClock.autoAdvance = false

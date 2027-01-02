@@ -52,13 +52,13 @@ class TinyAsrTest {
         models.forEach { model ->
             assertEquals(2, model.files.size)
             assertTrue(model.name, model.files.all { it.sha256.length == 64 && it.size > 1_000_000 })
-            assertTrue("pinned to a commit, not a branch", model.source!!.contains("/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/"))
+            assertTrue("pinned to a commit, not a branch", model.source.contains("/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/"))
         }
         assertEquals(models.size, models.map { it.folder }.toSet().size)
         assertEquals(models.size, models.map { it.files.first().sha256 }.toSet().size)
         assertEquals("a language has one model", TinyAsr.languages.size, TinyAsr.languages.toSet().size)
         assertTrue(TinyAsr.languages.containsAll(listOf("hi", "es", "ru", "de", "en", "fr", "pt", "ar", "ja", "ko", "zh", "ta", "ur")))
-        assertEquals(listOf(SpeechModel.TINY, SpeechModel.BASE, SpeechModel.PARAKEET), SpeechModel.withoutLanguage)
+        assertEquals(listOf(SpeechModel.NANO, SpeechModel.PARAKEET), SpeechModel.withoutLanguage)
         assertEquals("34 MB", SpeechModel.TINYASR_HI_MR_UR.megabytes)
     }
 
@@ -261,8 +261,7 @@ class TinyAsrTest {
         scope = scope,
         models = SpeechModels(dir),
         decode = { _, onPiece -> repeat(pieces) { onPiece(FloatArray(100), it * 300_000L) }; true },
-        listen = { _, _, _, _, _ -> error("not whisper.cpp") },
-        listenParakeet = { _, _, _, _ -> error("not Parakeet") },
+        listen = { _, _, _, _, _ -> error("not transcribe.cpp") },
         listenTinyAsr = { model, language, _, _, stopped -> listen(model, language, stopped) },
         keep = { _, language, lines -> kept.subtitles += language to lines; true },
         progress = progress,

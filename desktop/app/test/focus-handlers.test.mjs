@@ -534,6 +534,55 @@ test('showVersions() preserves keyboard focus across async translation version s
   }
 });
 
+test('Speech recognition says which languages a model knows, and offers a retired one only to be deleted', async () => {
+  const settings = { model: 'cohere', service: null, language: null, everyDownload: false, graphicsCard: true };
+  const models = [
+    { id: 'turbo', name: 'Large v3 Turbo', size: 574_000_000, fetched: false, arrived: 0, note: 'Any of 99 languages', default: true, languages: [], retired: false },
+    { id: 'cohere', name: 'Cohere Transcribe', size: 1_660_000_000, fetched: true, arrived: 0, note: 'Most accurate', default: false, languages: ['en', 'ja', 'de'], retired: false },
+    { id: 'small', name: 'Small', size: 488_000_000, fetched: true, arrived: 0, note: '', default: false, languages: [], retired: true },
+  ];
+  const deleted = [];
+  const app = await bootApp({
+    invokeOverrides: {
+      speech_status: () => ({
+        available: true, card: false, used: 2_148_000_000, ownKey: false, jobs: [], clouds: [],
+        settings: { ...settings }, models: models.filter((m) => !deleted.includes(m.id)),
+      }),
+      set_speech: ({ settings: chosen }) => void Object.assign(settings, chosen),
+      delete_speech_model: ({ id }) => void deleted.push(id),
+    },
+  });
+  try {
+    app.doc.getElementById('settings-button').click();
+    const list = app.doc.getElementById('speech-models');
+    await until(() => list.querySelectorAll('.model').length === 3, 'speech models');
+    const note = app.doc.getElementById('speech-language-note');
+    // Opening Settings asks the app again: once that is answered, nothing overwrites what is chosen below.
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+    assert.equal(note.textContent, 'Cohere Transcribe knows English, German, and Japanese. For any other, choose the language here or Large v3 Turbo above.');
+
+    const choose = async (language) => {
+      const select = app.doc.getElementById('speech-language');
+      select.value = language;
+      select.dispatchEvent(app.makeEvent('change'));
+    };
+    await choose('ja');
+    assert.equal(note.textContent, '', 'a language it knows');
+    await choose('ru');
+    assert.equal(note.textContent, 'Cohere Transcribe doesn’t know Russian, so Large v3 Turbo listens instead.');
+    list.querySelector('[data-speech-pick="local:turbo"]').click();
+    assert.equal(note.textContent, '', 'a model that hears any language');
+
+    assert.equal(list.querySelector('[data-speech-pick="local:small"]'), null, 'a retired model cannot be picked');
+    assert.match(list.querySelector('.model__gone').textContent, /Small.*no longer used/);
+    list.querySelector('[data-speech-delete="small"]').click();
+    await until(() => !list.querySelector('.model__gone'), 'the retired model gone once deleted');
+    assert.deepEqual(deleted, ['small']);
+  } finally {
+    app.restore();
+  }
+});
+
 test('showSpeechSettings() preserves focus on local pick, cloud pick, model deletion, and deletion refusal', async () => {
   let speechState = {
     available: true,

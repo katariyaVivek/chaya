@@ -79,7 +79,7 @@ def test_the_engine_folder_holds_the_launcher_the_engine_and_what_is_in_it(tmp_p
     assert not list(engine.rglob('__pycache__'))
     assert json.loads((out / 'engine.json').read_text()) == {
         'packages': {'yt-dlp': '2026.8.19'}, 'python': None, 'quickjs': None, 'ffmpeg': None, 'whisper': None,
-        'whisper_vulkan': None, 'box': '3.14.2'}
+        'whisper_vulkan': None, 'listen': None, 'listen_vulkan': None, 'box': '3.14.2'}
 
 
 def test_an_engine_prepared_again_starts_from_an_empty_folder(tmp_path, monkeypatch):
@@ -147,6 +147,26 @@ def test_the_vulkan_whisper_goes_in_beside_it_with_its_own_licence(tmp_path, mon
     assert (manifest['whisper'], manifest['whisper_vulkan']) == ('v1.9.5', 'v1.9.5')
 
 
+def test_coheres_listener_goes_in_for_the_processor_and_the_graphics_card(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepare, 'install_packages', lambda target, for_windows: {})
+    built = tmp_path / 'built'
+    built.mkdir()
+    for program, licence in (('chaya-listen.exe', 'listen'), ('chaya-listen-vulkan.exe', 'listen-vulkan')):
+        (built / program).write_bytes(program.encode())
+        (built / f'{licence}-LICENSE.txt').write_text(
+            'transcribe.cpp v0.6.0, built from https://github.com/handy-computer/transcribe.cpp\n')
+    out = tmp_path / 'engine'
+
+    prepare.main(['--host', '--out', str(out), '--listen', str(built / 'chaya-listen.exe'),
+                  '--listen-vulkan', str(built / 'chaya-listen-vulkan.exe')])
+
+    assert (out / 'chaya-listen.exe').read_bytes() == b'chaya-listen.exe'
+    assert (out / 'chaya-listen-vulkan.exe').read_bytes() == b'chaya-listen-vulkan.exe'
+    assert (out / 'licenses' / 'listen.txt').is_file() and (out / 'licenses' / 'listen-vulkan.txt').is_file()
+    manifest = json.loads((out / 'engine.json').read_text())
+    assert (manifest['listen'], manifest['listen_vulkan']) == ('v0.6.0', 'v0.6.0')
+
+
 def test_a_whisper_without_its_licence_is_refused(tmp_path):
     (tmp_path / 'whisper-cli.exe').write_bytes(b'MZ')
 
@@ -175,6 +195,30 @@ def test_a_model_pinned_unlike_hugging_faces_list_is_named():
         'ggml-gone.bin: not listed on Hugging Face',
     ]
     assert check_models.problems(pins[:1], found) == []
+
+
+def test_each_model_is_looked_for_in_the_repository_and_commit_it_is_fetched_from(tmp_path, monkeypatch, capsys):
+    import check_models
+
+    cohere = {**_valid_pin(model_id='cohere', file_name='cohere.gguf', default=False), 'engine': 'cohere',
+              'repo': 'someone/cohere-gguf', 'commit': 'c' * 40}
+    del cohere['dtw']
+    tiny = _valid_pin(model_id='tiny', file_name='ggml-tiny.bin', default=True)
+    asked = []
+
+    def listed(url):
+        asked.append(url)
+        pin = cohere if 'cohere' in url else tiny
+        return {pin['file']: (pin['size'], pin['sha256'])}
+
+    pins_file = tmp_path / 'models.json'
+    pins_file.write_text(json.dumps([tiny, cohere]), encoding='utf-8')
+    monkeypatch.setattr(check_models, 'PINS', pins_file)
+    monkeypatch.setattr(check_models, 'listed', listed)
+
+    assert check_models.main([]) == 0, capsys.readouterr()
+    assert asked == ['https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main',
+                     f"https://huggingface.co/api/models/someone/cohere-gguf/tree/{'c' * 40}"]
 
 
 @contextmanager
@@ -363,6 +407,9 @@ def test_cli_offline_validates_pins_without_making_network_requests(tmp_path, mo
     (json.dumps([_valid_pin(model_id='tiny', file_name='a.bin', default=True),
                  _valid_pin(model_id='small', file_name='a.bin', default=False)]), 'duplicate file'),
     (json.dumps([_valid_pin(default=False)]), 'default'),
+    (json.dumps([{**_valid_pin(), 'retired': True}]), 'retired'),
+    (json.dumps([{**_valid_pin(), 'engine': 'other'}]), 'engine'),
+    (json.dumps([{**_valid_pin(), 'repo': 'someone/models', 'commit': 'main'}]), 'commit'),
     (json.dumps([_valid_pin(model_id='tiny', file_name='a.bin', default=True),
                  _valid_pin(model_id='small', file_name='b.bin', default=True)]), 'default'),
 ])

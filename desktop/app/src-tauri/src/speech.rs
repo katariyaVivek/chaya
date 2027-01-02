@@ -83,10 +83,12 @@ impl SpeechSink for AppHandle {
 }
 
 impl Speaking {
-    /// Chaya's speech folder, with the ffmpeg and whisper.cpp of `engine_dir`.
+    /// Chaya's speech folder, with the ffmpeg, whisper.cpp and chaya-listen of `engine_dir`.
     pub fn new(folder: std::path::PathBuf, engine_dir: &Path, client: Client) -> Speaking {
         let tools = match (Joiner::find(engine_dir), Whisper::find(engine_dir)) {
-            (Some(joiner), Some(whisper)) => Some(Tools { ffmpeg: joiner.ffmpeg, whisper }),
+            (Some(joiner), Some(whisper)) => {
+                Some(Tools { ffmpeg: joiner.ffmpeg, whisper, cohere: Whisper::find_cohere(engine_dir) })
+            }
             _ => None,
         };
         Speaking { speech: Speech::in_folder(folder), tools, client, jobs: Mutex::default(), wake: Notify::new() }
@@ -241,7 +243,7 @@ impl Speaking {
         let task = app.state::<Downloads>().manager.get(id).filter(|t| t.state == TaskState::Completed);
         let task = task.ok_or(SpeechError::NoSound)?;
         let settings = self.speech.settings();
-        let model = settings.model();
+        let model = settings.listening_model();
         // A service chosen that can still listen (its key not forgotten since), reached with its key; or why not, in
         // words, before any sound is read. One that can't is not offered, and this PC listens, as Settings shows.
         let service = settings.service.filter(|&cloud| ready(cloud, &settings));
@@ -324,6 +326,7 @@ impl Speaking {
         let tools = has_tools.then(|| Tools {
             ffmpeg: std::path::PathBuf::from("ffmpeg"),
             whisper: Whisper { program: std::path::PathBuf::from("whisper-cli"), vulkan: None },
+            cohere: None,
         });
         Speaking {
             speech: Speech::in_folder(dir.join("speech")),
@@ -385,6 +388,10 @@ pub struct ModelView {
     size: u64,
     note: String,
     default: bool,
+    /// The languages it knows, or none for a model that hears any.
+    languages: Vec<String>,
+    /// No longer offered: shown to be deleted, not picked.
+    retired: bool,
     /// Here, whole; or how much of it a fetch stopped part-way left here.
     fetched: bool,
     arrived: u64,
@@ -410,14 +417,21 @@ pub struct SpeechStatus {
 #[tauri::command]
 pub fn speech_status(speaking: State<'_, Speaking>) -> SpeechStatus {
     let settings = speaking.speech.settings();
-    let models = models::all()
+    // The one saved, or the default where it is no longer offered, so the window shows which is in use.
+    let settings = Settings { model: settings.model().id.clone(), ..settings };
+    let models = models::pinned()
         .iter()
+        // A retired model is shown only while a copy of it takes up room, to be deleted.
+        .filter(|m| !m.retired || speaking.speech.models.is_fetched(m) || speaking.speech.models.arrived(m) > 0)
+        .filter(|m| speaking.tools.as_ref().is_none_or(|tools| tools.listener(m.engine).is_some()))
         .map(|m: &Model| ModelView {
             id: m.id.clone(),
             name: m.name.clone(),
             size: m.size,
             note: m.note.clone(),
             default: m.default,
+            languages: m.languages.clone(),
+            retired: m.retired,
             fetched: speaking.speech.models.is_fetched(m),
             arrived: speaking.speech.models.arrived(m),
         })

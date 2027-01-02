@@ -1,5 +1,6 @@
 package com.chaya.app.download
 
+import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -24,7 +25,8 @@ import java.io.File
 
 /** A video of the person's own: listed done, kept across restarts, added once, and never deleted from the phone. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+// Not Chaya's own application: its start-up runs a second DownloadManager, which tidies the same folder
+@Config(sdk = [35], application = Application::class)
 class DownloadManagerOwnVideosTest {
     @get:Rule
     val folder = TemporaryFolder()

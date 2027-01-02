@@ -5,8 +5,9 @@ name: Desktop app
 # yt-dlp, gallery-dl, chaya_engine, QuickJS and ffmpeg: desktop/engine/prepare.py) is put together first and
 # checked without the network. The cut-down ffmpeg that joins picture and sound, and whisper.cpp, which makes subtitles
 # on the PC (for the processor, and with Vulkan for the graphics card), are each built once per version of their build
-# script (desktop/engine/build_ffmpeg.sh, build_whisper.sh)
-# and kept in the Actions cache; so is the Tiny speech model the tests listen with. Titles in this installer use Geist: Cabinet Grotesk's licence keeps its file out of
+# script (desktop/engine/build_ffmpeg.sh, build_whisper.sh), and so is chaya-listen, which does it with Cohere
+# Transcribe (build_listen.sh). They are kept in the Actions cache, as are the speech models the tests listen with:
+# Whisper's Tiny and Cohere Transcribe Nano. Titles in this installer use Geist: Cabinet Grotesk's licence keeps its file out of
 # the repository (desktop/design/fonts/README.md).
 
 on:
@@ -83,7 +84,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: whisper-out
-          key: whisper-${{ hashFiles('desktop/engine/build_whisper.sh') }}
+          key: whisper-${{ hashFiles('desktop/engine/build_whisper.sh', 'desktop/engine/ggml.sh') }}
 
       # For Windows (cross-compiled with mingw-w64), and for the Linux tests below.
       - name: Build whisper.cpp
@@ -102,9 +103,40 @@ jobs:
           path: whisper-out
           if-no-files-found: error
 
+  listen:
+    name: chaya-listen
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Look for this build of chaya-listen
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: listen-out
+          key: listen-${{ hashFiles('desktop/engine/build_listen.sh', 'desktop/engine/ggml.sh', 'desktop/engine/listen/**') }}
+
+      # For Windows (cross-compiled with mingw-w64), and for the Linux tests below.
+      - name: Build chaya-listen
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mingw-w64 g++-mingw-w64-x86-64-posix ninja-build cmake glslc
+          desktop/engine/build_listen.sh windows listen-out/windows
+          desktop/engine/build_listen.sh windows-vulkan listen-out/windows
+          desktop/engine/build_listen.sh host listen-out/host
+
+      - name: Hand it to the other jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: listen
+          path: listen-out
+          if-no-files-found: error
+
   core:
     name: Core tests
-    needs: [ffmpeg, whisper]
+    needs: [ffmpeg, whisper, listen]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -155,31 +187,42 @@ jobs:
           name: whisper
           path: whisper-out
 
-      # The Tiny model, which the JFK sample is listened to with; checked against its pin by the tests.
-      - name: Look for the Tiny speech model
-        id: tiny
+      - name: Get chaya-listen
+        uses: actions/download-artifact@v4
+        with:
+          name: listen
+          path: listen-out
+
+      # Whisper's Tiny and Cohere Transcribe Nano, which the JFK sample is listened to with; checked against their pins by
+      # the tests.
+      - name: Look for the speech models
+        id: models
         uses: actions/cache@v4
         with:
           path: speech-model
-          key: speech-tiny-${{ hashFiles('desktop/core/src/speech/models.json') }}
+          key: speech-tests-${{ hashFiles('desktop/core/src/speech/models.json') }}
 
-      - name: Fetch the Tiny speech model
-        if: steps.tiny.outputs.cache-hit != 'true'
+      - name: Fetch the speech models
+        if: steps.models.outputs.cache-hit != 'true'
         run: |
           mkdir -p speech-model
           curl -fsSL --retry 3 -o speech-model/ggml-tiny.bin \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+          curl -fsSL --retry 3 -o speech-model/cohere-transcribe-2.0-nano-Q4_K_M.gguf \
+            https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q4_K_M.gguf
 
-      # The joining tests use the cut-down ffmpeg itself, built for Linux; the speech tests, whisper.cpp and the Tiny
-      # model.
+      # The joining tests use the cut-down ffmpeg itself, built for Linux; the speech tests, whisper.cpp and
+      # chaya-listen with a model each.
       - name: Test
         working-directory: desktop
         env:
           CHAYA_FFMPEG: ${{ github.workspace }}/ffmpeg-out/host/ffmpeg
           CHAYA_WHISPER: ${{ github.workspace }}/whisper-out/host/whisper-cli
           CHAYA_WHISPER_MODEL: ${{ github.workspace }}/speech-model/ggml-tiny.bin
+          CHAYA_LISTEN: ${{ github.workspace }}/listen-out/host/chaya-listen
+          CHAYA_LISTEN_MODEL: ${{ github.workspace }}/speech-model/cohere-transcribe-2.0-nano-Q4_K_M.gguf
         run: |
-          chmod +x "$CHAYA_FFMPEG" "$CHAYA_WHISPER"
+          chmod +x "$CHAYA_FFMPEG" "$CHAYA_WHISPER" "$CHAYA_LISTEN"
           cargo test -p chaya-core
 
       # The rules the window follows as clips are cut, lines are found and your own videos are added (desktop/app/ui/
@@ -190,7 +233,7 @@ jobs:
 
   windows:
     name: Windows build
-    needs: [ffmpeg, whisper]
+    needs: [ffmpeg, whisper, listen]
     runs-on: windows-latest
     # SignPath's action reads the unsigned files from this run's artifacts.
     permissions:
@@ -215,20 +258,28 @@ jobs:
           name: whisper
           path: whisper-out
 
-      - name: Look for the Tiny speech model
-        id: tiny
+      - name: Get chaya-listen
+        uses: actions/download-artifact@v4
+        with:
+          name: listen
+          path: listen-out
+
+      - name: Look for the speech models
+        id: models
         uses: actions/cache@v4
         with:
           path: speech-model
-          key: speech-tiny-${{ hashFiles('desktop/core/src/speech/models.json') }}
+          key: speech-tests-${{ hashFiles('desktop/core/src/speech/models.json') }}
 
-      - name: Fetch the Tiny speech model
-        if: steps.tiny.outputs.cache-hit != 'true'
+      - name: Fetch the speech models
+        if: steps.models.outputs.cache-hit != 'true'
         shell: bash
         run: |
           mkdir -p speech-model
           curl -fsSL --retry 3 -o speech-model/ggml-tiny.bin \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+          curl -fsSL --retry 3 -o speech-model/cohere-transcribe-2.0-nano-Q4_K_M.gguf \
+            https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q4_K_M.gguf
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -260,6 +311,7 @@ jobs:
         run: >-
           python desktop/engine/prepare.py --ffmpeg ffmpeg-out/windows/ffmpeg.exe
           --whisper whisper-out/windows/whisper-cli.exe --whisper-vulkan whisper-out/windows/whisper-cli-vulkan.exe
+          --listen listen-out/windows/chaya-listen.exe --listen-vulkan listen-out/windows/chaya-listen-vulkan.exe
 
       # Search plugins written to get out of the box they run in, against the engine the installer will carry
       - name: Test the plugins' box
@@ -296,8 +348,8 @@ jobs:
 
       # CHAYA_ENGINE_DIR also runs the prepared engine's own check (core/tests/bundled_engine.rs): its Python
       # starts, the packages are the pinned ones, yt-dlp accepts the bundled QuickJS, and the bundled ffmpeg
-      # joins a picture and its sound. The bundled whisper.cpp, cross-compiled, listens to the JFK sample on Windows: the
-      # Vulkan build, on Lavapipe (which ggml uses only when told to, GGML_VK_VISIBLE_DEVICES, as it is no graphics
+      # joins a picture and its sound. The bundled whisper.cpp and chaya-listen, cross-compiled, listen to the JFK sample on
+      # Windows: the Vulkan builds, on Lavapipe (which ggml uses only when told to, GGML_VK_VISIBLE_DEVICES, as it is no graphics
       # card), and it must say it used Vulkan (CHAYA_EXPECT_CARD).
       - name: Test
         working-directory: desktop
@@ -307,6 +359,9 @@ jobs:
           CHAYA_WHISPER: ${{ github.workspace }}\desktop\app\src-tauri\engine\whisper-cli.exe
           CHAYA_WHISPER_VULKAN: ${{ github.workspace }}\desktop\app\src-tauri\engine\whisper-cli-vulkan.exe
           CHAYA_WHISPER_MODEL: ${{ github.workspace }}\speech-model\ggml-tiny.bin
+          CHAYA_LISTEN: ${{ github.workspace }}\desktop\app\src-tauri\engine\chaya-listen.exe
+          CHAYA_LISTEN_VULKAN: ${{ github.workspace }}\desktop\app\src-tauri\engine\chaya-listen-vulkan.exe
+          CHAYA_LISTEN_MODEL: ${{ github.workspace }}\speech-model\cohere-transcribe-2.0-nano-Q4_K_M.gguf
           GGML_VK_VISIBLE_DEVICES: '0'
           CHAYA_EXPECT_CARD: '1'
         run: cargo test --workspace -- --nocapture

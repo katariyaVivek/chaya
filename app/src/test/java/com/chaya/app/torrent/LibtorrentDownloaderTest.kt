@@ -615,12 +615,48 @@ class LibtorrentDownloaderTest {
         downloader.start(1, sharer.magnet, folder, heard)
         until("metadata is found") { heard.found.isNotEmpty() }
 
+        // Written once as soon as the files are known; blocked before that, it would rightly fail while still running
+        until("its progress is first kept") { TorrentDownloader.resumeFileIn(folder).isFile }
         // Force shutdown keep() to fail with IOException when writing resume.new
         File(folder, "resume.new").mkdirs()
 
         downloader.stop(1).join()
         assertFalse("session must still close when shutdown resume write fails", downloader.isOnline)
         assertFalse("listener must not receive failed() after stop()", heard.ended.isCompleted)
+    }
+
+    @Test
+    fun `an error that comes up after a stop is not told`() = runBlocking {
+        val sharer = share(file("Film.mp4", 1_000_000), bytesASecond = 400_000)
+        val heard = Heard()
+        downloader.beforeShutdownRemove = { throw IOException("the disk went away") }
+        downloader.start(1, sharer.magnet, temp.newFolder(), heard)
+        until("metadata is found") { heard.found.isNotEmpty() }
+
+        downloader.stop(1).join()
+
+        assertFalse("nothing is told after stop()", heard.ended.isCompleted)
+        assertFalse(downloader.isOnline)
+    }
+
+    @Test
+    fun `stopped while a whole torrent winds down, it is not told as finished`() = runBlocking {
+        val sharer = share(file("Film.mp4", 200_000))
+        val heard = Heard()
+        val windingDown = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        downloader.beforeShutdownRemove = {
+            windingDown.complete(Unit)
+            release.await()
+        }
+        downloader.start(1, sharer.magnet, temp.newFolder(), heard)
+        withTimeout(30_000) { windingDown.await() }
+
+        val stopping = downloader.stop(1)
+        release.complete(Unit)
+        stopping.join()
+
+        assertFalse("nothing is told after stop()", heard.ended.isCompleted)
     }
 
     @Test

@@ -49,7 +49,7 @@ android {
         buildConfigField("String", "ENGINE_PACKAGES", "\"${enginePackages.joinToString(",")}\"")
         buildConfigField("String", "ENGINE_PYTHON_VERSION", "\"$enginePythonVersion\"")
 
-        // The Python runtime, ONNX Runtime and whisper.cpp each ship a native build per ABI. Phones are arm64;
+        // The Python runtime and transcribe.cpp each ship a native build per ABI. Phones are arm64;
         // x86_64 is for emulators (and the CI walkthrough) and Intel Chromebooks. 32-bit ABIs are left out.
         // Each ABI is about 43 MB, so a release is built once per ABI (-Pchaya.abis=arm64-v8a, build.yml) and a
         // phone downloads only its own; without the property, as in development and tests, an APK carries both.
@@ -63,7 +63,7 @@ android {
             }
         }
 
-        // whisper.cpp for "Make subtitles", built for the phone's processor (src/main/cpp)
+        // transcribe.cpp and TinyASR for "Make subtitles", built for the phone's processor (src/main/cpp)
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
@@ -80,16 +80,14 @@ android {
         }
     }
 
-    // sherpa-onnx's native library and ONNX Runtime, for Make subtitles with Parakeet (fetchSherpaOnnx, below)
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir(layout.buildDirectory.dir("sherpa-onnx/jniLibs"))
             // What search plugins run in (fetchPyodide, below)
             assets.srcDir(layout.buildDirectory.dir("pyodide/assets"))
         }
     }
 
-    // The JFK sample whisper.cpp's on-device test listens to: Chaya for Windows' own test fixture, one copy for both.
+    // The JFK sample the on-device speech test listens to: Chaya for Windows' own test fixture, one copy for both.
     sourceSets {
         getByName("androidTest") {
             assets.srcDir("../desktop/core/tests/fixtures")
@@ -377,38 +375,6 @@ object PinnedFile {
     }
 }
 
-// sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx) runs NVIDIA's Parakeet TDT 0.6B v3 for "Make subtitles": its
-// prebuilt Android libraries, from its author's own copy of the release on Hugging Face, pinned by SHA-256 and
-// fetched once into Gradle's home, never committed. Only what the offline recognizer needs is packaged: its JNI
-// library and ONNX Runtime, for the ABIs the app ships. Its Kotlin API is vendored in
-// src/main/java/com/k2fsa/sherpa/onnx at the same release. Change the three together.
-val sherpaOnnxVersion = "1.12.21"
-val sherpaOnnxSha256 = "e7651c7ddee3c32b4d5f7cac97dd418d65d8d2ee5330a62cf36a5aa580c45215"
-val sherpaOnnxUrl =
-    "https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/da78432ea90a1fda33002e933825e3cbf3a5ac78/" +
-        "sherpa-onnx-v$sherpaOnnxVersion-android.tar.bz2"
-
-val fetchSherpaOnnx by tasks.registering {
-    description = "Fetches sherpa-onnx's Android libraries (pinned by SHA-256) for Make subtitles with Parakeet"
-    val out = layout.buildDirectory.dir("sherpa-onnx/jniLibs")
-    val archive = File(gradle.gradleUserHomeDir, "caches/chaya/sherpa-onnx-v$sherpaOnnxVersion-android.tar.bz2")
-    inputs.property("sha256", sherpaOnnxSha256)
-    outputs.dir(out)
-    doLast {
-        PinnedFile.fetch(sherpaOnnxUrl, sherpaOnnxSha256, archive)
-        val target = out.get().asFile
-        target.deleteRecursively()
-        copy {
-            from(tarTree(resources.bzip2(archive)))
-            include("jniLibs/arm64-v8a/libsherpa-onnx-jni.so", "jniLibs/arm64-v8a/libonnxruntime.so")
-            include("jniLibs/x86_64/libsherpa-onnx-jni.so", "jniLibs/x86_64/libonnxruntime.so")
-            eachFile { path = path.removePrefix("jniLibs/") }
-            includeEmptyDirs = false
-            into(target)
-        }
-    }
-}
-
 // Pyodide (https://github.com/pyodide/pyodide) is Python compiled to WebAssembly: what search plugins run in
 // (plugins/PluginBox.kt), so they never run in the app. Its npm package, pinned by SHA-256, fetched as above. A new version
 // changes `lockFileContents` in assets/plugins/worker.js too, which says what its pyodide-lock.json says of itself.
@@ -437,4 +403,4 @@ val fetchPyodide by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(fetchSherpaOnnx, fetchPyodide) }
+tasks.named("preBuild") { dependsOn(fetchPyodide) }

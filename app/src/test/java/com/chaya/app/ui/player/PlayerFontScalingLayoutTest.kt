@@ -378,7 +378,7 @@ class PlayerFontScalingLayoutTest {
                 onMake = {},
                 onStop = {},
                 partial = Partial(
-                    engine = Engine.OnPhone(SpeechModel.TINY),
+                    engine = Engine.OnPhone(SpeechModel.NANO),
                     piecesDone = 2,
                     pieces = 5,
                     language = "en",

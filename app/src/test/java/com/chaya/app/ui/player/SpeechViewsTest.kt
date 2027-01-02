@@ -44,12 +44,12 @@ class SpeechViewsTest {
     fun `the model's size is said before it is fetched, and the one chosen is made with`() {
         val made = mutableListOf<Engine>()
         composeRule.setContent {
-            MakeSubtitlesCard(state = Making.Idle, fetched = { it == SpeechModel.TINY }, onMake = { made += it }, onStop = {})
+            MakeSubtitlesCard(state = Making.Idle, fetched = { it == SpeechModel.NANO }, onMake = { made += it }, onStop = {})
         }
         composeRule.onNodeWithText("Make subtitles").assertExists()
-        composeRule.onNodeWithText("More accurate · 148 MB").performClick()
-        composeRule.onNodeWithText("Fetch 148 MB and make subtitles").performClick()
-        assertEquals(listOf<Engine>(Engine.OnPhone(SpeechModel.BASE)), made)
+        composeRule.onNodeWithText("25 European languages · 486 MB").performClick()
+        composeRule.onNodeWithText("Fetch 486 MB and make subtitles").performClick()
+        assertEquals(listOf<Engine>(Engine.OnPhone(SpeechModel.PARAKEET)), made)
     }
 
     @Test
@@ -141,7 +141,7 @@ class SpeechViewsTest {
     }
 
     @Test
-    fun `TinyASR is offered after Parakeet, in the language last chosen, which its row changes`() {
+    fun `TinyASR is offered last, in the language last chosen, which its row changes`() {
         val made = mutableListOf<Engine>()
         val remembered = mutableListOf<String>()
         var tinyAsr by androidx.compose.runtime.mutableStateOf(TinyAsr.engineFor("hi"))
@@ -151,12 +151,12 @@ class SpeechViewsTest {
                 fetched = { it == SpeechModel.TINYASR_HI_MR_UR },
                 onMake = { made += it },
                 onStop = {},
-                models = listOf(SpeechModel.PARAKEET, SpeechModel.TINY),
+                models = SpeechModel.withoutLanguage,
                 tinyAsr = tinyAsr,
                 onLanguage = { remembered += it; tinyAsr = TinyAsr.engineFor(it) },
             )
         }
-        composeRule.onNodeWithText("Fetch 671 MB and make subtitles").assertExists()
+        composeRule.onNodeWithText("Fetch 335 MB and make subtitles").assertExists()
         composeRule.onNodeWithText("Spoken language").assertDoesNotExist()
         composeRule.onNodeWithText("Small and quick · on the phone").performClick()
         composeRule.onNodeWithText("Hindi").assertExists()
@@ -175,7 +175,7 @@ class SpeechViewsTest {
     @Test
     fun `making stopped with TinyASR says its language`() {
         assertEquals("TinyASR in Hindi", engineName(TinyAsr.engineFor("hi")!!))
-        assertEquals("Parakeet", engineName(Engine.OnPhone(SpeechModel.PARAKEET)))
+        assertEquals("Parakeet Ultra", engineName(Engine.OnPhone(SpeechModel.PARAKEET)))
     }
 
     @Test
@@ -184,13 +184,13 @@ class SpeechViewsTest {
     fun `both models on the phone are shown whole, side by side or one under the other, not one cut off at the edge`() {
         composeRule.setContent {
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(320.dp).testTag("card")) {
-                MakeSubtitlesCard(state = Making.Idle, fetched = { false }, onMake = {}, onStop = {}, models = listOf(SpeechModel.PARAKEET, SpeechModel.TINY))
+                MakeSubtitlesCard(state = Making.Idle, fetched = { false }, onMake = {}, onStop = {}, models = SpeechModel.withoutLanguage)
             }
         }
         // Where each choice's words end, as laid out: not clipped to what the screen shows, which hid the overflow
         fun right(node: androidx.compose.ui.semantics.SemanticsNode) = node.positionInRoot.x + node.size.width
         val card = right(composeRule.onNodeWithTag("card").fetchSemanticsNode())
-        listOf("Parakeet", "Tiny").forEach { name ->
+        listOf("Parakeet Ultra", "Cohere Nano").forEach { name ->
             val chip = right(composeRule.onNodeWithText(name).fetchSemanticsNode())
             assertTrue("$name ends at $chip, past the card's $card", chip <= card)
         }
@@ -199,7 +199,7 @@ class SpeechViewsTest {
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun `speech models sheet lists fetched models with 48dp Delete actions and updates when deleted`() {
-        var fetched by androidx.compose.runtime.mutableStateOf(listOf(SpeechModel.PARAKEET, SpeechModel.TINY))
+        var fetched by androidx.compose.runtime.mutableStateOf(SpeechModel.withoutLanguage)
         val deleted = mutableListOf<SpeechModel>()
         composeRule.setContent {
             ChayaTheme {
@@ -218,8 +218,8 @@ class SpeechViewsTest {
             .assertIsDisplayed()
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         composeRule.onNodeWithText("Done").assertDoesNotExist()
-        composeRule.onNodeWithText("Parakeet").assertIsDisplayed()
-        composeRule.onNodeWithText("Tiny").assertIsDisplayed()
+        composeRule.onNodeWithText("Parakeet Ultra").assertIsDisplayed()
+        composeRule.onNodeWithText("Cohere Nano").assertIsDisplayed()
 
         val deleteButtons = composeRule.onAllNodes(androidx.compose.ui.test.hasText("Delete"))
         deleteButtons[0]
@@ -228,9 +228,9 @@ class SpeechViewsTest {
             .assertHeightIsAtLeast(48.dp)
             .performClick()
 
-        assertEquals(listOf(SpeechModel.PARAKEET), deleted)
-        composeRule.onNodeWithText("Parakeet").assertDoesNotExist()
-        composeRule.onNodeWithText("Tiny").assertIsDisplayed()
+        assertEquals(listOf(SpeechModel.NANO), deleted)
+        composeRule.onNodeWithText("Cohere Nano").assertDoesNotExist()
+        composeRule.onNodeWithText("Parakeet Ultra").assertIsDisplayed()
     }
 
     @Test

@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.io.RandomAccessFile
 
-/** Verifies SpeechJobs persists per-word timestamps alongside the SRT file for Whisper, Parakeet, and Cloud. */
+/** Verifies SpeechJobs persists per-word timestamps alongside the SRT file for the phone and a service. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SpeechWordsTest {
@@ -28,7 +28,7 @@ class SpeechWordsTest {
     val folder = TemporaryFolder()
 
     private fun parakeetFetched(dir: File) = SpeechModel.PARAKEET.files.forEach { f ->
-        File(dir, "${SpeechModel.PARAKEET.folder}/${f.name}").apply { parentFile!!.mkdirs() }
+        File(dir, "${f.name}").apply { parentFile!!.mkdirs() }
             .let { RandomAccessFile(it, "rw").use { raf -> raf.setLength(f.size) } }
     }
 
@@ -48,8 +48,7 @@ class SpeechWordsTest {
                     onPiece(FloatArray(10), 300_000L)
                     true
                 },
-                listen = { _, _, _, _, _ -> null },
-                listenParakeet = { _, _, _, _ ->
+                listen = { _, _, _, _, _ ->
                     Transcript(
                         "en",
                         listOf(

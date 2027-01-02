@@ -1,7 +1,10 @@
-//! The speech models whisper.cpp can listen with, fetched once, when first needed, from Hugging Face
-//! (`ggerganov/whisper.cpp`), checked against the SHA-256 Chaya pins (`models.json`), and kept in Chaya's data folder.
-//! A model being fetched is "ggml-NAME.bin.part" until it is whole and its sum is right, so a fetch stopped part-way
-//! carries on from what arrived, and a file whose sum is wrong is never used.
+//! The speech models Chaya listens with, fetched once, when first needed, from Hugging Face, checked against the
+//! SHA-256 Chaya pins (`models.json`), and kept in Chaya's data folder. A model being fetched is "FILE.part" until it
+//! is whole and its sum is right, so a fetch stopped part-way carries on from what arrived, and a file whose sum is
+//! wrong is never used.
+//!
+//! A model Chaya no longer offers stays in the list as `retired`: what it heard can still be named, and a copy on the
+//! PC, often gigabytes, can still be seen and deleted.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -49,11 +52,22 @@ fn model_client() -> &'static Client {
     &CLIENT
 }
 
-/// Where the models come from: Hugging Face's copy of whisper.cpp's own.
-pub const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+/// Where the models come from.
+pub const SOURCE: &str = "https://huggingface.co";
 
-/// One speech model: its id ("tiny", "large-v3-turbo-q5_0"), the name the window shows, its file, its size in bytes,
-/// the SHA-256 Chaya pins for it, a word on how it listens, and whether it is the one used until another is chosen.
+/// The program a model runs in (`whisper`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// whisper.cpp's whisper-cli, for OpenAI's Whisper.
+    #[default]
+    Whisper,
+    /// chaya-listen (`desktop/engine/listen`), for Cohere Transcribe.
+    Cohere,
+}
+
+/// One speech model: its id ("large-v3-turbo-q5_0"), the name the window shows, its file, its size in bytes, the
+/// SHA-256 Chaya pins for it, a word on how it listens, and whether it is the one used until another is chosen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
@@ -61,31 +75,66 @@ pub struct Model {
     pub file: String,
     pub size: u64,
     pub sha256: String,
-    /// Which of whisper.cpp's attention-head presets times this model's words (`-dtw`).
+    #[serde(default)]
+    pub engine: Engine,
+    /// The Hugging Face repository the file is in, and the commit of it Chaya pins.
+    #[serde(default = "whisper_repo")]
+    pub repo: String,
+    #[serde(default = "main_branch")]
+    pub commit: String,
+    /// Which of whisper.cpp's attention-head presets times this model's words (`-dtw`); empty for the others.
+    #[serde(default)]
     pub dtw: String,
     pub note: String,
     #[serde(default)]
     pub default: bool,
+    /// The languages it knows, when they are few enough to matter; empty for a model that hears any.
+    #[serde(default)]
+    pub languages: Vec<String>,
+    /// No longer offered.
+    #[serde(default)]
+    pub retired: bool,
 }
 
-/// Every model offered, smallest first.
-pub fn all() -> &'static [Model] {
+/// whisper.cpp's own models, in whose repository a file never changes under its name.
+fn whisper_repo() -> String {
+    "ggerganov/whisper.cpp".into()
+}
+
+fn main_branch() -> String {
+    "main".into()
+}
+
+impl Model {
+    /// Whether it can listen in `language` ("en"); in one it is to detect (`None`), as far as anyone can say.
+    pub fn knows(&self, language: Option<&str>) -> bool {
+        language.is_none_or(|language| self.languages.is_empty() || self.languages.iter().any(|l| l == language))
+    }
+}
+
+/// Every model Chaya pins: those offered, smallest first, then the retired ones.
+pub fn pinned() -> &'static [Model] {
     static MODELS: LazyLock<Vec<Model>> =
         LazyLock::new(|| serde_json::from_str(include_str!("models.json")).expect("models.json is a list of models"));
     &MODELS
 }
 
-/// The model `id`, if it is one Chaya offers.
+/// Every model offered, smallest first.
+pub fn offered() -> impl Iterator<Item = &'static Model> {
+    pinned().iter().filter(|m| !m.retired)
+}
+
+/// The model `id`, offered or retired.
 pub fn find(id: &str) -> Option<&'static Model> {
-    all().iter().find(|m| m.id == id)
+    pinned().iter().find(|m| m.id == id)
 }
 
-/// The model used until the person picks another: Large v3 Turbo, quantized.
+/// The model used until the person picks another: Large v3 Turbo, quantized, which hears any language.
 pub fn default_model() -> &'static Model {
-    all().iter().find(|m| m.default).unwrap_or(&all()[0])
+    pinned().iter().find(|m| m.default).unwrap_or(&pinned()[0])
 }
 
-/// The folder the models are kept in, and where they are fetched from.
+/// The folder the models are kept in, and where they are fetched from: Hugging Face, or a local test server.
 #[derive(Clone, Debug)]
 pub struct Models {
     folder: PathBuf,
@@ -146,7 +195,7 @@ impl Models {
             let _ = std::fs::remove_file(&part);
         }
         let source = Source {
-            url: format!("{}/{}", self.source, model.file),
+            url: format!("{}/{}/resolve/{}/{}", self.source, model.repo, model.commit, model.file),
             expected_size: Some(model.size),
             max_bytes: Some(model.size),
             ..Source::default()
@@ -189,21 +238,37 @@ mod tests {
     use crate::download::testserver::{Behaviour, TestServer};
 
     #[test]
-    fn five_models_are_offered_smallest_first_large_v3_turbo_by_default() {
-        let names: Vec<&str> = all().iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["Tiny", "Small", "Large v3 Turbo", "Medium", "Large v3"]);
-        assert!(all().windows(2).all(|pair| pair[0].size < pair[1].size));
+    fn three_models_are_offered_smallest_first_large_v3_turbo_by_default() {
+        let names: Vec<&str> = offered().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["Cohere Transcribe Nano", "Large v3 Turbo", "Cohere Transcribe"]);
+        assert!(offered().collect::<Vec<_>>().windows(2).all(|pair| pair[0].size < pair[1].size));
         assert_eq!(default_model().id, "large-v3-turbo-q5_0");
-        assert_eq!(all().iter().filter(|m| m.default).count(), 1);
-        for model in all() {
-            assert_eq!(model.file, format!("ggml-{}.bin", model.id));
+        assert!(default_model().knows(Some("sw")), "the one used until another is chosen hears any language");
+        assert_eq!(pinned().iter().filter(|m| m.default).count(), 1);
+        for model in pinned() {
             assert!(model.sha256.len() == 64 && model.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "{}", model.id);
+            match model.engine {
+                // Each with the preset of attention heads whisper.cpp 1.9.5 times its words by (`-dtw`, cli.cpp).
+                Engine::Whisper => {
+                    assert_eq!(model.file, format!("ggml-{}.bin", model.id));
+                    assert_eq!(model.dtw, model.id.trim_end_matches("-q5_0").replace('-', "."), "{}", model.id);
+                }
+                Engine::Cohere => {
+                    assert!(model.dtw.is_empty() && model.file.ends_with(".gguf"), "{}", model.id);
+                    assert_eq!(model.commit.len(), 40, "pinned to a commit, not a branch");
+                    assert!(model.knows(None) && model.knows(Some("ja")) && !model.knows(Some("ru")));
+                }
+            }
         }
-        // Each with the preset of attention heads whisper.cpp 1.9.5 times its words by (`-dtw`, examples/cli/cli.cpp).
-        let presets: Vec<&str> = all().iter().map(|m| m.dtw.as_str()).collect();
-        assert_eq!(presets, ["tiny", "small", "large.v3.turbo", "medium", "large.v3"]);
-        assert_eq!(find("tiny").map(|m| m.size), Some(77_691_713));
         assert!(find("../tiny").is_none());
+    }
+
+    #[test]
+    fn a_retired_model_is_not_offered_but_is_still_known_by_its_name() {
+        for id in ["tiny", "small", "medium", "large-v3"] {
+            assert!(offered().all(|m| m.id != id), "{id} is not offered");
+            assert!(find(id).is_some_and(|m| m.retired && !m.default), "{id} can still be named and deleted");
+        }
     }
 
     /// The tests' stand-in model: a few hundred kilobytes, with its own sum.
@@ -216,9 +281,14 @@ mod tests {
             file: "ggml-test.bin".into(),
             size: body.len() as u64,
             sha256: hasher.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-            dtw: "tiny".into(),
+            engine: Engine::Cohere,
+            repo: "someone/models".into(),
+            commit: "0123abc".into(),
+            dtw: String::new(),
             note: String::new(),
             default: false,
+            languages: Vec::new(),
+            retired: false,
         }
     }
 
@@ -237,7 +307,7 @@ mod tests {
         let path = models.get(&Client::new(), &model, &stop, &mut |p| seen = p.done).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), body());
         assert!(models.is_fetched(&model) && seen == model.size);
-        assert!(server.requests().iter().any(|r| r.contains("/ggml-test.bin")));
+        assert!(server.requests().iter().any(|r| r.contains("/someone/models/resolve/0123abc/ggml-test.bin")));
         // Fetched once: asked again, it is not fetched again.
         let asked = server.requests().len();
         models.get(&Client::new(), &model, &stop, &mut |_| {}).await.unwrap();
@@ -285,16 +355,19 @@ mod tests {
         assert!(matches!(result, Err(SpeechError::ModelFetch(_))), "{result:?}");
     }
 
-    /// The model CI fetched for the tests (`CHAYA_WHISPER_MODEL`, Tiny) is the one Chaya pins, byte for byte.
+    /// The models CI fetched for the tests (`CHAYA_WHISPER_MODEL`, Tiny, and `CHAYA_LISTEN_MODEL`, Cohere Transcribe
+    /// Nano) are the ones Chaya pins, byte for byte.
     #[test]
-    fn the_model_ci_fetched_has_the_pinned_sum() {
-        let Some(path) = crate::test_tools::whisper_model("the_model_ci_fetched_has_the_pinned_sum") else {
-            return;
-        };
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let model = all().iter().find(|m| m.file == name).expect("a model Chaya offers");
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), model.size, "{name}'s size");
-        assert_eq!(sha256(&path).as_deref(), Some(model.sha256.as_str()), "{name}'s SHA-256");
+    fn the_models_ci_fetched_have_the_pinned_sums() {
+        let test = "the_models_ci_fetched_have_the_pinned_sums";
+        for path in
+            [crate::test_tools::whisper_model(test), crate::test_tools::listen_model(test)].into_iter().flatten()
+        {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let model = pinned().iter().find(|m| m.file == name).expect("a model Chaya pins");
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), model.size, "{name}'s size");
+            assert_eq!(sha256(&path).as_deref(), Some(model.sha256.as_str()), "{name}'s SHA-256");
+        }
     }
 
     #[test]

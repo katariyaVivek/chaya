@@ -1,7 +1,18 @@
 package com.chaya.app.speech
 
-/** How whisper.cpp is run on this phone's processor. Plain Kotlin: fed what the phone reports. */
+import java.io.File
+
+/** How the speech models are run on this phone's processor. Plain Kotlin: fed what the phone reports. */
 object CpuChoice {
+    /** Threads for this phone's cores, not one for every slow core, which would hold the rest up. */
+    fun threads(): Int {
+        val cores = Runtime.getRuntime().availableProcessors()
+        val speeds = (0 until cores).mapNotNull { core ->
+            runCatching { File("/sys/devices/system/cpu/cpu$core/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull()
+        }
+        return threads(speeds, cores)
+    }
+
     /**
      * Whether the fast build can run: an arm64 phone whose cores all report half-precision vector arithmetic
      * (`asimdhp`) and dot products (`asimddp`) in /proc/cpuinfo's Features, as every Cortex-A55, A75 and newer does.
@@ -15,7 +26,7 @@ object CpuChoice {
     }
 
     /**
-     * Threads for whisper.cpp: the fast cores (those quicker than the slowest), and at least four where the phone has
+     * How many threads: the fast cores (those quicker than the slowest), and at least four where the phone has
      * them, as its matrix work is shared out in small pieces a slow core can still help with, but each step waits for
      * the last thread; every core when all are alike; never more than 8. [speeds] are the cores' top speeds; [cores]
      * how many there are, for when the speeds can't be read.

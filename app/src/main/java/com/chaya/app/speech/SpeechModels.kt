@@ -18,11 +18,8 @@ data class ModelFile(val name: String, val size: Long, val sha256: String)
 
 /** Which engine runs a model. */
 enum class SpeechEngine {
-    /** whisper.cpp (`src/main/cpp`), any of 99 languages. */
-    WHISPER,
-
-    /** sherpa-onnx, with NVIDIA's Parakeet TDT: 25 European languages, far more accurate and faster than Whisper Base. */
-    PARAKEET,
+    /** transcribe.cpp (`src/main/cpp/chaya_transcribe.c`), with a model that hears any of the languages it knows. */
+    TRANSCRIBE,
 
     /** TinyASR (`src/main/cpp/chaya_tinyasr.c`): a small model for each few languages, one of them chosen to listen in. */
     TINYASR,
@@ -36,46 +33,42 @@ private val TINYASR_VOICE = ModelFile("silero_vad.onnx.gz", 1_936_861, "4f4fd094
 
 /**
  * A speech model the phone listens with, the smaller and quicker ones only, for a phone's memory and battery: its
- * files, sizes and the SHA-256 Chaya pins for each (as Windows pins its models in `speech/models.json`), where they
- * come from (null: whisper.cpp's own, [SpeechModels.SOURCE]), and for Whisper the attention heads that time its words.
+ * files, sizes and the SHA-256 Chaya pins for each (as Windows pins its models in `speech/models.json`), and where they
+ * come from.
  */
 enum class SpeechModel(
     val label: String,
     val note: String,
     val engine: SpeechEngine,
     val files: List<ModelFile>,
-    val source: String? = null,
+    val source: String,
     /** The folder its files are kept in, under the models' own; empty for one file kept on its own. */
     val folder: String = "",
-    val dtw: String = "",
     /** The languages (as subtitles are tagged) one of which must be chosen for it; empty for a model that hears any it knows. */
     val languages: List<String> = emptyList(),
+    /** For a model that hears any it knows, those; speech in another comes out as nonsense in one of them. */
+    internal val knows: String = "",
 ) {
-    TINY(
-        "Tiny", "Fastest", SpeechEngine.WHISPER,
-        listOf(ModelFile("ggml-tiny.bin", 77_691_713, "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21")),
-        dtw = "tiny",
-    ),
-    BASE(
-        "Base", "More accurate", SpeechEngine.WHISPER,
-        listOf(ModelFile("ggml-base.bin", 147_951_465, "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe")),
-        dtw = "base",
+    /**
+     * Cohere Transcribe 2.0 Nano, as transcribe.cpp's author packs it in 4 bits, at a pinned commit: the most accurate
+     * the phone runs, in fourteen languages.
+     */
+    NANO(
+        "Cohere Nano", "Most accurate · 14 languages", SpeechEngine.TRANSCRIBE,
+        listOf(ModelFile("cohere-transcribe-2.0-nano-Q4_K_M.gguf", 334_728_224, "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81")),
+        source = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11",
+        knows = "ar de el en es fr it ja ko nl pl pt vi zh",
     ),
 
     /**
-     * NVIDIA's Parakeet TDT 0.6B v3, int8, as sherpa-onnx's author exports it, at a pinned commit: English, Russian,
-     * Ukrainian and 22 more European languages, with punctuation and capitals, heard far better than by Whisper Base.
+     * Parakeet Ultra, Moondream's further training of NVIDIA's Parakeet TDT 0.6B v3, packed the same way: English,
+     * Russian, Ukrainian and 22 more European languages.
      */
     PARAKEET(
-        "Parakeet", "Best on the phone · European languages", SpeechEngine.PARAKEET,
-        listOf(
-            ModelFile("encoder.int8.onnx", 652_282_294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
-            ModelFile("decoder.int8.onnx", 11_845_274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
-            ModelFile("joiner.int8.onnx", 6_355_277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
-            ModelFile("tokens.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
-        ),
-        source = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8",
-        folder = "parakeet-tdt-0.6b-v3",
+        "Parakeet Ultra", "25 European languages", SpeechEngine.TRANSCRIBE,
+        listOf(ModelFile("parakeet-ultra-Q4_K_M.gguf", 486_280_096, "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9")),
+        source = "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9",
+        knows = "bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk",
     ),
 
     // TinyASR's models, one for each few languages. Each language is in the model its author recommends for it
@@ -133,8 +126,8 @@ enum class SpeechModel(
     /** "78 MB". */
     val megabytes: String get() = "${(size + 500_000) / 1_000_000} MB"
 
-    /** A Whisper model's one file. */
-    val file: String get() = files.single().name
+    /** Whether it can be told to listen in [language], one of those it hears without being told. */
+    fun canBeTold(language: String): Boolean = this == NANO && language in knows.split(' ')
 
     companion object {
         /** The models chosen as they are, without a language: all but TinyASR's. */
@@ -146,15 +139,14 @@ enum class SpeechModel(
 class ModelException(message: String) : IOException(message)
 
 /**
- * The models, fetched once, when first needed, from Hugging Face's copy of whisper.cpp's own (as Windows fetches them),
- * checked against the pinned SHA-256, and kept in the app's files. A model being fetched is "ggml-tiny.bin.part" until
+ * The models, fetched once, when first needed, from Hugging Face (as Windows fetches them), checked against the pinned
+ * SHA-256, and kept in the app's files. A model being fetched is "parakeet-ultra-Q4_K_M.gguf.part" until
  * it is whole and its sum is right, so a fetch stopped part-way carries on from what arrived, and a file whose sum is
  * wrong is never used.
  */
 class SpeechModels(
     private val dir: File,
     client: OkHttpClient = defaultClient(),
-    private val source: String = SOURCE,
     private val mirror: String? = null,
 ) {
     private val httpClient: OkHttpClient = if (!client.followSslRedirects) {
@@ -164,8 +156,8 @@ class SpeechModels(
             .followSslRedirects(false)
             .build()
     }
-    /** A Whisper model's file, or the folder holding a model of several files. */
-    fun path(model: SpeechModel) = if (model.folder.isEmpty()) File(dir, model.file) else File(dir, model.folder)
+    /** A model's one file, or the folder holding a model of several files. */
+    fun path(model: SpeechModel) = File(dir, model.folder.ifEmpty { model.files.single().name })
 
     private fun fileOf(model: SpeechModel, file: ModelFile) =
         if (model.folder.isEmpty()) file.name else "${model.folder}/${file.name}"
@@ -173,7 +165,7 @@ class SpeechModels(
     internal fun urlFor(model: SpeechModel, file: ModelFile): String {
         val from = mirror?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.let { base ->
             if (model.folder.isEmpty()) base else "$base/${model.folder}"
-        } ?: model.source ?: source
+        } ?: model.source
         return "$from/${file.name}"
     }
 
@@ -198,9 +190,9 @@ class SpeechModels(
 
     /**
      * A file Chaya fetches only as it pins it: its name in words, its file (under the models' folder), its size and
-     * SHA-256, and where it comes from (null: [source] and the file's name).
+     * SHA-256, and where it comes from.
      */
-    internal class Pin(val label: String, val file: String, val size: Long, val sha256: String, val url: String? = null)
+    internal class Pin(val label: String, val file: String, val size: Long, val sha256: String, val url: String)
 
     internal suspend fun fetchPinned(model: Pin, onProgress: (Long, Long) -> Unit): File = withContext(Dispatchers.IO) {
         val whole = File(dir, model.file)
@@ -210,7 +202,7 @@ class SpeechModels(
         if (part.length() > model.size) part.delete()
         if (part.length() < model.size) {
             val from = part.length()
-            val request = Request.Builder().url(model.url ?: "$source/${model.file}").apply { if (from > 0) header("Range", "bytes=$from-") }.build()
+            val request = Request.Builder().url(model.url).apply { if (from > 0) header("Range", "bytes=$from-") }.build()
             val call = httpClient.newCall(request)
             try {
                 call.execute().use { response ->
@@ -269,9 +261,12 @@ class SpeechModels(
         if (model.folder.isNotEmpty()) File(dir, model.folder).deleteRecursively()
     }
 
+    /** Deletes the models earlier versions of Chaya fetched and this one can't use, which took up to 900 MB. */
+    fun deleteRetired() = RETIRED.forEach { File(dir, it).deleteRecursively() }
+
     companion object {
-        /** Where the models come from: Hugging Face's copy of whisper.cpp's own. */
-        const val SOURCE = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+        /** Whisper Tiny and Base, a fetch of one that stopped part-way, and Parakeet v3 as ONNX Runtime ran it. */
+        internal val RETIRED = listOf("ggml-tiny.bin", "ggml-base.bin").flatMap { listOf(it, "$it.part") } + "parakeet-tdt-0.6b-v3"
 
         fun sha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")

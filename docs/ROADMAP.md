@@ -140,8 +140,11 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   with swipe navigation and tap-to-open-full-video. Exporting the reel as an MP4 supercut is not yet supported.
 - **TinyASR for subtitles, on the phone** ([#512](https://github.com/katariyaVivek/chaya/pull/512)). Done: *Make
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
-  English in it among them. Parakeet stays the first choice for the languages it knows. Next: try it on real phones
-  (speed, battery), and on Windows.
+  English in it among them. Next: try it on real phones (speed, battery), and on Windows.
+- **Fewer, better speech models, in both apps.** Done: Cohere Transcribe 2.0's Nano is the phone's first choice and the
+  full one is offered on Windows; Parakeet Ultra replaces Parakeet v3 on the phone. Whisper's Tiny and Base (the phone)
+  and Tiny, Small, Medium and Large v3 (Windows) are gone; Large v3 Turbo stays for every other language. Next: try Nano
+  and Parakeet Ultra on real phones (speed, memory, battery).
 - **Time-fitted video cuts on the phone.** Done: pick an available duration in the player (*I have…*) to build an
   on-device cut from the video's subtitles and chapters, preview kept vs. skipped segments live on the seek bar,
   restore any dimmed gap with a tap, and jump across skipped passages through `PlaybackService` in full screen,

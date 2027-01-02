@@ -1,9 +1,10 @@
-//! Listening to a video: ffmpeg turns its sound into the 16 kHz mono WAV whisper.cpp hears, then whisper.cpp's
-//! command-line program (`desktop/engine/build_whisper.sh`) writes what was said, each segment and each word with its
-//! times, as JSON (`-ojf`), saying how far it has got as it goes (`-pp`). Both run with no console window, and stop
-//! when asked.
+//! Listening to a video: ffmpeg turns its sound into the 16 kHz mono WAV the speech models hear, then the program the
+//! model runs in writes what was said, each segment and each word with its times, as JSON, saying how far it has got as
+//! it goes. For Whisper that is whisper.cpp's command-line program (`desktop/engine/build_whisper.sh`); for Cohere
+//! Transcribe it is Chaya's own chaya-listen (`desktop/engine/build_listen.sh`), which takes the same arguments and
+//! writes the same JSON. All run with no console window, and stop when asked.
 //!
-//! The engine carries two builds of whisper-cli: one for the processor, and one with Vulkan, which runs on the
+//! The engine carries two builds of each, here of whisper-cli: one for the processor, and one with Vulkan, which runs on the
 //! graphics card. The Vulkan build is tried first where Windows has Vulkan (the graphics driver installs
 //! vulkan-1.dll) and the person has not turned the graphics card off; it says when it uses the card ("using Vulkan0
 //! backend"), and it runs on the processor itself when there is no card. If it fails, for a driver that crashes or
@@ -28,7 +29,8 @@ use crate::subtitles::Line;
 
 use super::SpeechError;
 
-/// whisper.cpp's command-line programs: the processor's, and the Vulkan build when the engine has it.
+/// One of the listening programs, whisper-cli or chaya-listen: the processor's build, and the Vulkan build when the
+/// engine has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Whisper {
     pub program: PathBuf,
@@ -40,15 +42,25 @@ impl Whisper {
     /// (or `CHAYA_WHISPER_VULKAN`); `None` when there is no whisper-cli, and the app then offers no subtitles made on
     /// the PC.
     pub fn find(engine_folder: &Path) -> Option<Whisper> {
-        let find = |names: [&str; 2], variable: &str| {
-            names
+        Self::named(engine_folder, "whisper-cli", "CHAYA_WHISPER")
+    }
+
+    /// The chaya-listen in the engine folder, or `CHAYA_LISTEN` in development, with chaya-listen-vulkan beside it (or
+    /// `CHAYA_LISTEN_VULKAN`); `None` when there is none, and Cohere Transcribe is then not offered.
+    pub fn find_cohere(engine_folder: &Path) -> Option<Whisper> {
+        Self::named(engine_folder, "chaya-listen", "CHAYA_LISTEN")
+    }
+
+    fn named(engine_folder: &Path, name: &str, variable: &str) -> Option<Whisper> {
+        let find = |name: String, variable: String| {
+            [format!("{name}.exe"), name]
                 .iter()
                 .map(|name| engine_folder.join(name))
                 .find(|path| path.is_file())
                 .or_else(|| std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_file()))
         };
-        let program = find(["whisper-cli.exe", "whisper-cli"], "CHAYA_WHISPER")?;
-        let vulkan = find(["whisper-cli-vulkan.exe", "whisper-cli-vulkan"], "CHAYA_WHISPER_VULKAN");
+        let program = find(name.to_string(), variable.to_string())?;
+        let vulkan = find(format!("{name}-vulkan"), format!("{variable}_VULKAN"));
         Some(Whisper { program, vulkan })
     }
 
@@ -134,13 +146,14 @@ pub enum Device {
 /// The file in the speech folder that keeps what the Vulkan build said when it last failed.
 pub const CARD_LOG: &str = "graphics-card.log";
 
-/// What `transcribe` needs: the folder whisper-cli runs in, and inside it the model and which of whisper.cpp's
-/// attention-head presets times its words (`dtw`, "large.v3.turbo"), a work folder for this video, the language ("en"),
-/// or None to detect it, how many of the processor's threads it may use, and whether it may use the graphics card.
+/// What `transcribe` needs: the folder the program runs in, and inside it the model, and for Whisper which of
+/// whisper.cpp's attention-head presets times its words (`dtw`, "large.v3.turbo"; None for chaya-listen, which needs
+/// none), a work folder for this video, the language ("en"), or None to detect it, how many of the processor's threads
+/// it may use, and whether it may use the graphics card.
 pub struct Request<'a> {
     pub folder: &'a Path,
     pub model: &'a Path,
-    pub dtw: &'a str,
+    pub dtw: Option<&'a str>,
     pub work: &'a Path,
     pub language: Option<&'a str>,
     pub threads: usize,
@@ -213,17 +226,22 @@ pub async fn transcribe(
             .arg(relative(request.model))
             .arg("-f")
             .arg(relative(&sound))
-            .args(["-l", request.language.unwrap_or("auto"), "-t", &request.threads.to_string(), "-ojf", "-pp"])
-            // Each word's time from the attention heads (DTW), which needs flash attention off: with it on, every
-            // time comes back as -1.
-            .args(["-dtw", request.dtw, "-nfa"])
-            // Each 30 seconds heard afresh, not led by the text before (-mc 0): led by it, whisper falls into saying
-            // one line over and over through music or noise, for minutes.
-            .args(["-mc", "0"])
-            // Greedy, not a beam of five: as good to read (a two-minute test said the same, word for word but one), a
-            // third faster on the processor, and more on a graphics card, where decoding is most of the time.
-            .args(["-bs", "1", "-of"])
-            .arg(relative(&out));
+            .args(["-l", request.language.unwrap_or("auto"), "-t", &request.threads.to_string()]);
+        if let Some(dtw) = request.dtw {
+            command
+                .args(["-ojf", "-pp"])
+                // Each word's time from the attention heads (DTW), which needs flash attention off: with it on, every
+                // time comes back as -1.
+                .args(["-dtw", dtw, "-nfa"])
+                // Each 30 seconds heard afresh, not led by the text before (-mc 0): led by it, whisper falls into
+                // saying one line over and over through music or noise, for minutes.
+                .args(["-mc", "0"])
+                // Greedy, not a beam of five: as good to read (a two-minute test said the same, word for word but
+                // one), a third faster on the processor, and more on a graphics card, where decoding is most of the
+                // time.
+                .args(["-bs", "1"]);
+        }
+        command.arg("-of").arg(relative(&out));
         if let (Some(device), true) = (device, program != whisper.program) {
             command.env(super::card::VISIBLE, device.to_string());
         }
@@ -348,9 +366,14 @@ pub fn parse(json: &str) -> Result<Transcript, SpeechError> {
         .replace(": -inf", ": null")
         .replace(": inf", ": null");
     let root: Value = serde_json::from_str(&cleaned).map_err(|_| SpeechError::Unreadable)?;
-    let language = root["result"]["language"].as_str().unwrap_or("").to_string();
-    let unspaced = super::lines::is_unspaced(&language);
     let segments = root["transcription"].as_array().ok_or(SpeechError::Unreadable)?;
+    let mut language = root["result"]["language"].as_str().unwrap_or("").to_string();
+    if language.is_empty() {
+        // chaya-listen, asked to detect the language, cannot say which it was: the words do.
+        let text: Vec<&str> = segments.iter().filter_map(|s| s["text"].as_str()).collect();
+        language = super::language::guess(&text.join(" ")).to_string();
+    }
+    let unspaced = super::lines::is_unspaced(&language);
     let offset = |v: &Value, end: &str| v["offsets"][end].as_u64();
     // Whether every word has a DTW time.
     let mut timed = true;
@@ -663,7 +686,7 @@ mod tests {
         let request = |card| Request {
             folder: &folder,
             model: &model,
-            dtw: "tiny",
+            dtw: Some("tiny"),
             work: &work,
             language: None,
             threads: 2,

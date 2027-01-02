@@ -451,17 +451,17 @@ faster than APKs ship, so the app fetches newer releases itself.
 
 ## Subtitles made on the phone (`speech/`, `src/main/cpp`)
 
-whisper.cpp, built by CMake from the commit Windows uses, with `chaya_whisper.c` as its bridge, twice for arm64: a
-baseline (`chaya_whisper`) and one for ARMv8.2 cores with half precision and dot products (`chaya_whisper_fp16`,
-several times faster), chosen by `/proc/cpuinfo` and run on the fast cores (`CpuChoice`): `Whisper.transcribe`
-hands it 16 kHz samples and a model and gets back whisper-cli's `-ojf` JSON (DTW word times on), read by
-`Transcript.parse` and cut into lines by `SpeechLines`, both Windows' `speech` ported with its tests and fixtures
-(read from `desktop/core/tests/fixtures`). `SpeechModels` fetches Tiny or Base once, resumably, kept only when its
-SHA-256 is the pinned one. Every piece is evened out first (`Leveler`: soft speech lifted up to +20 dB, silence left alone, nothing clipped), so
-a quiet voice is heard. On the phone, `SpeechModel.PARAKEET` runs NVIDIA's Parakeet TDT 0.6B v3 through sherpa-onnx (`speech/Parakeet.kt`;
-its prebuilt Android library fetched by `fetchSherpaOnnx` in `app/build.gradle.kts`, pinned by SHA-256, and its Kotlin
-API vendored in `com/k2fsa/sherpa/onnx`, kept whole from R8): each piece is cut into windows of about 25 s at their
-quietest moment, each window's timed tokens become words, and the language is guessed from them (`LanguageGuess`).
+transcribe.cpp, built by CMake from the commit Windows uses, with `chaya_transcribe.c` as its bridge, twice for arm64: a
+baseline (`chaya_transcribe`) and one for ARMv8.2 cores with half precision and dot products (`chaya_transcribe_fp16`,
+several times faster), chosen by `/proc/cpuinfo` and run on the fast cores (`CpuChoice`). `Transcriber` runs Cohere
+Transcribe Nano (`SpeechModel.NANO`, fourteen languages, the first choice) and Parakeet Ultra (`SpeechModel.PARAKEET`, 25
+European languages) with it: each piece is cut into windows of 20 to 30 s at their quietest moment; one the model got
+stuck on, saying the same thing until it ran out of room, is heard again in halves; the words come with their times and
+get back the spaces of the text; and the language, which neither model says, is told from the words (`LanguageGuess`).
+`SpeechLines`, Windows' `speech::lines` ported with its tests and fixtures (read from `desktop/core/tests/fixtures`),
+cuts them into lines. `SpeechModels` fetches a model once, resumably, kept only when its SHA-256 is the pinned one, and
+deletes the ones Chaya used to use (`deleteRetired`, at start). Every piece is evened out first (`Leveler`: soft speech lifted up to +20 dB, silence left alone, nothing clipped), so
+a quiet voice is heard.
 TinyASR (`speech/TinyAsr.kt`) is a Rust library built by `src/main/cpp/tinyasr.cmake` from a pinned commit, behind the
 small bridge `chaya_tinyasr.c`, which Kotlin feeds a second of sound at a time, so nothing calls back. Its models are
 the `SpeechModel.TINYASR_…` entries, one for each few languages (`SpeechModel.languages`), each in a folder of its own
@@ -474,7 +474,7 @@ that took the words wrong from 24% to 10%. Thai, Lao and Burmese, which come a p
 `SubtitleStore.forgetSubtitles` deletes a video's subtitles with what was made from their lines (translations,
 highlights), keeping chapters and clips, so new ones can be made; `TranslationStore.remove` deletes one version;
 `SpeechModels.delete` frees a model. Translation asks for a sentence over several lines as a whole (`Translator.sentences`)
-and ends a full batch where a sentence does. An `Engine` is chosen per video: `OnPhone` (whisper.cpp, Parakeet or TinyASR) or `Cloud` (`CloudSpeech`: Groq's
+and ends a full batch where a sentence does. An `Engine` is chosen per video: `OnPhone` (Cohere Nano, Parakeet or TinyASR) or `Cloud` (`CloudSpeech`: Groq's
 `whisper-large-v3`, OpenAI's `whisper-1` or Google's `gemini-transcribe-1` with the key saved under AI model, or
 `OWN`, the person's own address and model (`OwnSpeech`, kept by `AiKeys` with its key under `speech`), through
 `CloudListener`. Its `Wire` says how: `WHISPER` sends each piece as WAV to `/audio/transcriptions` and reads back
@@ -487,7 +487,7 @@ to a service at the same time, others waiting their turn (`Making`: `Idle`, `Wai
 the app running with a notification (`SpeechNotice`) and *Stop*. After each piece what was heard is kept as a `Partial`
 (`SpeechProgress`, `<id>.partial.json` beside the subtitles), so making that was stopped, refused, or ended with the
 app carries on from the next piece with the same engine. *Stop* says `Idle` at once and ends the engine under way:
-`Whisper.stop`, Parakeet between windows, TinyASR between seconds, `CloudListener.cancel`. The sound decoded by `ClipMedia.decodePcm` into `Sound16k`'s five-minute pieces, each heard
+`Transcriber.stop`, TinyASR between seconds, `CloudListener.cancel`. The sound decoded by `ClipMedia.decodePcm` into `Sound16k`'s five-minute pieces, each heard
 and shifted to its place, and the lines written as the video's SRT through `SubtitleStore.write`.
 
 ## The person's own AI model (`ai/`)
@@ -719,11 +719,14 @@ and search. [`../desktop/README.md`](../desktop/README.md) has the layout.
   (`videos/ID.translations.json`), poster (`videos/ID.jpg`), sound peaks (`videos/ID.peaks`), and a compact
   playback index (`videos/playback.json`).
 - **Subtitles made on the PC** (`chaya-core`'s `speech`, `desktop/app/src-tauri/src/speech.rs`): whisper.cpp's
-  command-line program, built by `desktop/engine/build_whisper.sh` as ffmpeg is (cross-compiled with mingw-w64,
+  command-line program for Whisper, or `chaya-listen` (`desktop/engine/listen`, Chaya's own small program on
+  transcribe.cpp, which answers in the same JSON) for Cohere Transcribe, each model saying which (`models::Engine`);
+  built by `desktop/engine/build_whisper.sh` and `build_listen.sh` as ffmpeg is (cross-compiled with mingw-w64,
   static; a second build with Vulkan runs on the graphics card, tried first where Windows has Vulkan, the
   processor's after it if it fails), listens to the WAV ffmpeg makes of a video's sound, with a model `speech::models` fetches once from
   Hugging Face and checks against its pinned SHA-256. Its full JSON is read into segments and words, each word timed
-  by whisper.cpp's DTW (`-dtw`, with flash attention off); `speech::lines` cuts them into short lines by Vimpo's rules
+  by whisper.cpp's DTW (`-dtw`, with flash attention off) or by Cohere Transcribe itself, which doesn't say the
+  language it heard, so `speech::language` tells it from the words; `speech::lines` cuts them into short lines by Vimpo's rules
   (sentence ends, pauses, then the best-scoring gap, with word lists per language), saved as "name.LANG.srt", and
   the words are kept in the video's file. The app runs one video at a time from a queue
   and tells the window how each goes (`speech` events). A service the person chose (`speech::cloud`, the phone's

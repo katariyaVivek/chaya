@@ -57,7 +57,7 @@ class TinyAsrOnDeviceTest {
 
         val started = System.nanoTime()
         var heard = 0
-        val transcript = TinyAsr.transcribe(folder, "hi", samples, Whisper.threads(), heard = { heard = it })
+        val transcript = TinyAsr.transcribe(folder, "hi", samples, CpuChoice.threads(), heard = { heard = it })
         Log.i("ChayaDevice", "TinyASR heard ${samples.size / Sound16k.RATE} s of Hindi in ${(System.nanoTime() - started) / 1_000_000} ms")
         assertNotNull(transcript)
         assertEquals("hi", transcript!!.language)
@@ -69,9 +69,9 @@ class TinyAsrOnDeviceTest {
         assertEquals("nothing unpacked is left behind", setOf("hi-mr-ur.tzf.gz", "silero_vad.onnx.gz"), folder.list()!!.toSet())
 
         // Stopped, it says nothing; a language the model lacks, or no model, is no transcript rather than a crash
-        assertNull(TinyAsr.transcribe(folder, "hi", samples, Whisper.threads(), heard = {}, stopped = { true }))
-        assertNull(TinyAsr.transcribe(folder, "fr", samples, Whisper.threads(), heard = {}))
-        assertNull(TinyAsr.transcribe(File(context.filesDir, "nothing"), "hi", samples, Whisper.threads(), heard = {}))
+        assertNull(TinyAsr.transcribe(folder, "hi", samples, CpuChoice.threads(), heard = {}, stopped = { true }))
+        assertNull(TinyAsr.transcribe(folder, "fr", samples, CpuChoice.threads(), heard = {}))
+        assertNull(TinyAsr.transcribe(File(context.filesDir, "nothing"), "hi", samples, CpuChoice.threads(), heard = {}))
 
         // A file that isn't the model is refused, and the app goes on
         TinyAsr.release()
@@ -81,7 +81,7 @@ class TinyAsrOnDeviceTest {
         listOf("hi-mr-ur.tzf.gz", "silero_vad.onnx.gz").forEach { name ->
             java.util.zip.GZIPOutputStream(File(folder, name).outputStream()).use { it.write(ByteArray(10_000) { b -> b.toByte() }) }
         }
-        assertNull(TinyAsr.transcribe(folder, "hi", samples, Whisper.threads(), heard = {}))
+        assertNull(TinyAsr.transcribe(folder, "hi", samples, CpuChoice.threads(), heard = {}))
     }
 
     private companion object {

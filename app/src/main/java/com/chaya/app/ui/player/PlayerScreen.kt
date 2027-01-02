@@ -117,7 +117,7 @@ import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.SpokenLanguage
 import com.chaya.app.speech.TinyAsr
-import com.chaya.app.speech.Whisper
+import com.chaya.app.speech.Transcriber
 import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.Chapters
 import com.chaya.app.subtitles.Clip
@@ -1006,7 +1006,7 @@ private fun PlayerScreenContent(
                         bottomPadding = if (isLargeText()) 200.dp else 150.dp,
                         modifier = Modifier.weight(1f),
                     )
-                } else if (source.cached == null && Whisper.available) {
+                } else if (source.cached == null && (Transcriber.available || TinyAsr.available)) {
                     // TinyASR, in the language last chosen for it, or the phone's own until one is
                     val spoken = remember { SpokenLanguage.from(context) }
                     var tinyAsr by remember { mutableStateOf(if (TinyAsr.available) TinyAsr.engineFor(spoken.first()) else null) }
@@ -1031,11 +1031,7 @@ private fun PlayerScreenContent(
                                 spoken.choose(language)
                                 tinyAsr = TinyAsr.engineFor(language)
                             },
-                            // Parakeet first: the most accurate on the phone, for the languages it knows
-                            models = remember {
-                                listOf(com.chaya.app.speech.SpeechModel.PARAKEET).filter { com.chaya.app.speech.Parakeet.available } +
-                                    listOf(com.chaya.app.speech.SpeechModel.TINY, com.chaya.app.speech.SpeechModel.BASE)
-                            },
+                            models = if (Transcriber.available) com.chaya.app.speech.SpeechModel.withoutLanguage else emptyList(),
                             onStop = { app.speech.stop(taskId) },
                         )
                     }

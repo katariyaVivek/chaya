@@ -3472,7 +3472,7 @@ tauri?.event.listen('download', ({ payload }) => {
 
 // ── Subtitles made on the PC ────────────────────────────────────────────────────────────────
 //
-// whisper.cpp listens to a saved video on this PC and its subtitles are saved next to it (`speech.rs`). Make subtitles
+// A speech model listens to a saved video on this PC and its subtitles are saved next to it (`speech.rs`). Make subtitles
 // is in the player's bar; Settings › Speech recognition picks the model, the language spoken, and whether every
 // download gets subtitles. A service can listen instead (`cloud`): Groq, OpenAI or Gemini once their key is saved under
 // AI model, or the person's own at an address they give; it is sent the sound. How each is getting on is in its row
@@ -3481,6 +3481,7 @@ tauri?.event.listen('download', ({ payload }) => {
 const speechBox = document.getElementById('settings-speech');
 const speechModels = document.getElementById('speech-models');
 const speechLanguage = document.getElementById('speech-language');
+const speechLanguageNote = document.getElementById('speech-language-note');
 const speechEvery = document.getElementById('speech-every');
 const speechCard = document.getElementById('speech-card');
 const speechUsed = document.getElementById('speech-used');
@@ -3506,7 +3507,7 @@ async function loadSpeech() {
   showMaking();
 }
 
-/** Where whisper.cpp is listening, as the making card says it; a service, by its name and model. */
+/** Where the model is listening, as the making card says it; a service, by its name and model. */
 const LISTENING_ON = {
   graphicsCard: ' on the graphics card',
   processorAfterCard: ' on the processor (the graphics card couldn’t run this model)',
@@ -3553,12 +3554,15 @@ function showSpeechSettings() {
     ...speech.models.map((model) => {
       const li = document.createElement('li');
       li.className = 'model';
-      const pick = document.createElement('button');
-      pick.type = 'button';
-      pick.className = 'model__pick';
-      pick.dataset.speechPick = `local:${model.id}`;
+      // A model no longer offered is only here to be deleted, so there is nothing to pick.
+      const pick = document.createElement(model.retired ? 'div' : 'button');
+      pick.className = model.retired ? 'model__gone' : 'model__pick';
+      if (!model.retired) {
+        pick.type = 'button';
+        pick.dataset.speechPick = `local:${model.id}`;
+      }
       const inUse = model.id === settings.model && !serviceInUse();
-      pick.setAttribute('aria-pressed', String(inUse));
+      if (!model.retired) pick.setAttribute('aria-pressed', String(inUse));
       const name = span('model__name', '');
       name.append(span('', model.name));
       if (inUse) name.append(span('model__tag model__tag--use', 'In use'));
@@ -3566,10 +3570,10 @@ function showSpeechSettings() {
       else if (model.arrived) name.append(span('model__tag', 'Partly downloaded'));
       const meta = span('model__meta', '');
       const size = model.fetched || !model.arrived ? fileSize(model.size) : `${fileSize(model.arrived)} of ${fileSize(model.size)}`;
-      const where = model.fetched ? '' : model.arrived ? 'the rest when next used' : 'downloaded when first used';
+      const where = model.retired ? 'no longer used' : model.fetched ? '' : model.arrived ? 'the rest when next used' : 'downloaded when first used';
       meta.append(span('num', size), ...[where, model.note].filter(Boolean).map((part) => ` · ${part}`));
       pick.append(name, meta);
-      pick.addEventListener('click', () => saveSpeech({ model: model.id, service: null }));
+      if (!model.retired) pick.addEventListener('click', () => saveSpeech({ model: model.id, service: null }));
       li.append(pick);
       if (model.fetched || model.arrived) {
         const room = fileSize(model.fetched ? model.size : model.arrived);
@@ -3581,7 +3585,7 @@ function showSpeechSettings() {
         remove.classList.add('model__delete');
         remove.dataset.speechDelete = model.id;
         remove.setAttribute('aria-label', `Delete ${model.name} from this PC, freeing ${room}`);
-        remove.title = `Free ${room}; it is downloaded again when next used`;
+        remove.title = model.retired ? `Free ${room}` : `Free ${room}; it is downloaded again when next used`;
         li.append(remove);
       }
       return li;
@@ -3640,6 +3644,7 @@ function showSpeechSettings() {
     );
   }
   speechLanguage.value = settings.language ?? '';
+  speechLanguageNote.textContent = serviceInUse() ? '' : languageNote();
   for (const b of speechEvery.querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.every === String(settings.everyDownload)));
   }
@@ -3647,6 +3652,19 @@ function showSpeechSettings() {
   for (const b of speechCard.querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.card === String(settings.graphicsCard)));
   }
+}
+
+/** What the person should know of the picked model's languages: all it knows while the language is detected, and, when the
+ * one chosen is none of them, that the model for any language listens instead (`Settings::listening_model`). */
+function languageNote() {
+  const model = speech.models.find((m) => m.id === speech.settings.model);
+  const any = speech.models.find((m) => m.default);
+  if (!model?.languages?.length || !any) return '';
+  const { language } = speech.settings;
+  if (language && model.languages.includes(language)) return '';
+  if (language) return `${model.name} doesn’t know ${languageName(language)}, so ${any.name} listens instead.`;
+  const known = model.languages.map(languageName).sort((a, b) => a.localeCompare(b));
+  return `${model.name} knows ${new Intl.ListFormat('en').format(known)}. For any other, choose the language here or ${any.name} above.`;
 }
 
 function saveSpeech(change) {
