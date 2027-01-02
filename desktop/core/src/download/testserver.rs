@@ -413,35 +413,6 @@ fn serve_response(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Read;
-
-    fn get(server: &TestServer, path: &str) -> String {
-        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
-        write!(stream, "GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        answer
-    }
-
-    #[test]
-    fn requests_sent_one_after_another_are_never_counted_as_at_once() {
-        // Each answer is read whole before the next request goes; the server's threads tidy up slowly
-        let behaviour = Behaviour { linger: Duration::from_millis(150), ..Behaviour::default() };
-        let server = TestServer::with_files(vec![("/a.txt".into(), b"hello".to_vec())], behaviour);
-        for _ in 0..3 {
-            assert!(get(&server, "/a.txt").ends_with("hello"));
-        }
-        assert_eq!(
-            server.max_in_flight(),
-            1,
-            "a request is in flight until its answer begins, not until its thread ends"
-        );
-    }
-}
-
 /// One segment in a [`LiveHlsServer`] sliding window.
 #[derive(Clone, Debug)]
 pub struct LiveSegment {
@@ -650,5 +621,34 @@ impl LiveHlsServer {
 
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn get(server: &TestServer, path: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    #[test]
+    fn requests_sent_one_after_another_are_never_counted_as_at_once() {
+        // Each answer is read whole before the next request goes; the server's threads tidy up slowly
+        let behaviour = Behaviour { linger: Duration::from_millis(150), ..Behaviour::default() };
+        let server = TestServer::with_files(vec![("/a.txt".into(), b"hello".to_vec())], behaviour);
+        for _ in 0..3 {
+            assert!(get(&server, "/a.txt").ends_with("hello"));
+        }
+        assert_eq!(
+            server.max_in_flight(),
+            1,
+            "a request is in flight until its answer begins, not until its thread ends"
+        );
     }
 }
