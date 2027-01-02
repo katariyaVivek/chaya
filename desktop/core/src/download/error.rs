@@ -56,6 +56,12 @@ pub enum DownloadError {
     NoSavableFormat,
     /// A queued playlist video that could not be looked up right now.
     CouldNotLookUp,
+    /// A magnet link that could not be read or has no usable info hash.
+    InvalidTorrent,
+    /// A torrent whose metadata names a file outside the download folder or with an unsafe path.
+    UnsafeTorrent,
+    /// A torrent download that failed in the BitTorrent engine.
+    TorrentFailed,
 }
 
 impl DownloadError {
@@ -103,6 +109,9 @@ impl DownloadError {
             DownloadError::LiveVideo => "Live broadcasts can't be saved.".into(),
             DownloadError::NoSavableFormat => "Chaya couldn't find a format it can save for this video.".into(),
             DownloadError::CouldNotLookUp => "Chaya couldn't look up this video. Try again in a moment.".into(),
+            DownloadError::InvalidTorrent => "This torrent link can't be read.".into(),
+            DownloadError::UnsafeTorrent => "This torrent names a file outside the download folder.".into(),
+            DownloadError::TorrentFailed => "The torrent couldn't be downloaded. Try again in a while.".into(),
         }
     }
 
@@ -121,6 +130,8 @@ impl DownloadError {
                 | DownloadError::VideoUnavailable
                 | DownloadError::LiveVideo
                 | DownloadError::NoSavableFormat
+                | DownloadError::InvalidTorrent
+                | DownloadError::UnsafeTorrent
         )
     }
 
@@ -219,6 +230,9 @@ mod tests {
             DownloadError::LiveVideo,
             DownloadError::NoSavableFormat,
             DownloadError::CouldNotLookUp,
+            DownloadError::InvalidTorrent,
+            DownloadError::UnsafeTorrent,
+            DownloadError::TorrentFailed,
         ] {
             let message = error.message();
             assert!(message.ends_with('.') && !message.contains('—'), "{error:?}: {message}");
@@ -262,6 +276,9 @@ mod tests {
             DownloadError::LiveVideo,
             DownloadError::NoSavableFormat,
             DownloadError::CouldNotLookUp,
+            DownloadError::InvalidTorrent,
+            DownloadError::UnsafeTorrent,
+            DownloadError::TorrentFailed,
         ] {
             assert!(!error.address_expired(), "{error:?} should not trigger a pre-fetch refresh on retry");
         }

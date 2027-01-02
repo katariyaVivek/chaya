@@ -14,6 +14,8 @@ futures-util = "0.3"
 psl = "2"
 # The ad lists' rules written as regular expressions (`/^https?:\/\/[a-z]{8}\.com\//`), compiled when first tried.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+# Pure-Rust BitTorrent engine for in-app torrent downloads (no HTTP API or web UI; reuses native-tls).
+librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
 # Windows' own TLS (Schannel): the PC's certificates and proxy settings, no extra build tools.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "http2", "system-proxy", "json"] }
 serde = { version = "1", features = ["derive"] }
@@ -38,3 +40,7 @@ tokio = { version = "1", features = ["test-util"] }
 # vulkan-1.dll when it is first needed (loaded, not linked, so a PC without Vulkan still starts).
 [target.'cfg(windows)'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
+
+# Free disk space before starting a torrent (`download::torrent::files::free_bytes`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
