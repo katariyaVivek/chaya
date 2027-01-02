@@ -1,5 +1,5 @@
-//! Subtitles made on the PC: a saved video's sound is listened to by whisper.cpp with a speech model the person
-//! picks (`models`), fetched the first time it is needed, and what was said is saved next to the video as
+//! Subtitles made on the PC: a saved video's sound is listened to by whisper.cpp or transcribe.cpp with a speech model
+//! the person picks (`models`), fetched the first time it is needed, and what was said is saved next to the video as
 //! "name.en.srt" (`subtitles`), in the language heard or the one the person picked. Nothing is uploaded: the model is
 //! the only thing fetched, once, and the listening is done on the PC (`whisper`).
 //!
@@ -9,6 +9,7 @@
 
 pub mod card;
 pub mod cloud;
+pub mod language;
 pub mod lines;
 pub mod models;
 pub mod whisper;
@@ -24,7 +25,7 @@ use crate::download::http::Progress;
 use crate::subtitles;
 
 use self::cloud::{Ask, Cloud};
-use self::models::{Model, Models};
+use self::models::{Engine, Model, Models};
 use self::whisper::{Device, Heard, Request, Stage, Transcript, Whisper};
 
 /// Why subtitles could not be made.
@@ -120,7 +121,13 @@ impl Default for Settings {
 impl Settings {
     /// The model picked, or the default when the one named is not offered any more.
     pub fn model(&self) -> &'static Model {
-        models::find(&self.model).unwrap_or_else(models::default_model)
+        models::offered().find(|m| m.id == self.model).unwrap_or_else(models::default_model)
+    }
+
+    /// The model that listens: the one picked, or the default, which hears any language, when the language chosen is
+    /// one the picked model does not know.
+    pub fn listening_model(&self) -> &'static Model {
+        Some(self.model()).filter(|m| m.knows(self.language.as_deref())).unwrap_or_else(models::default_model)
     }
 
     /// The model `service` is asked for: its own, or the one the person named for theirs.
@@ -155,11 +162,23 @@ pub enum Step {
     },
 }
 
-/// The programs that make subtitles: ffmpeg for the sound, whisper.cpp to listen.
+/// The programs that make subtitles: ffmpeg for the sound, whisper.cpp to listen, and chaya-listen for Cohere
+/// Transcribe, where the engine has it.
 #[derive(Clone, Debug)]
 pub struct Tools {
     pub ffmpeg: PathBuf,
     pub whisper: Whisper,
+    pub cohere: Option<Whisper>,
+}
+
+impl Tools {
+    /// The program `engine`'s models run in.
+    pub fn listener(&self, engine: Engine) -> Option<&Whisper> {
+        match engine {
+            Engine::Whisper => Some(&self.whisper),
+            Engine::Cohere => self.cohere.as_ref(),
+        }
+    }
 }
 
 /// Subtitles made: where they were saved, what was heard (kept in the video's own file, `video`), and where it was
@@ -226,7 +245,26 @@ impl Speech {
         may_write: &(dyn Fn(&Path) -> bool + Send + Sync),
         on_step: &mut (dyn FnMut(Step) + Send),
     ) -> Result<Made, SpeechError> {
-        let (model, language) = (settings.model(), settings.language.as_deref());
+        let model = settings.listening_model();
+        self.make_with(model, id, video, settings, service, tools, client, stop, may_write, on_step).await
+    }
+
+    /// [`Speech::make`], with `model` listening.
+    #[allow(clippy::too_many_arguments)]
+    async fn make_with(
+        &self,
+        model: &Model,
+        id: u64,
+        video: &Path,
+        settings: &Settings,
+        service: Option<&Ask<'_>>,
+        tools: &Tools,
+        client: &Client,
+        stop: &watch::Receiver<bool>,
+        may_write: &(dyn Fn(&Path) -> bool + Send + Sync),
+        on_step: &mut (dyn FnMut(Step) + Send),
+    ) -> Result<Made, SpeechError> {
+        let language = settings.language.as_deref();
         let work = self.folder.join("work").join(id.to_string());
         let heard = match service {
             Some(ask) => {
@@ -235,6 +273,7 @@ impl Speech {
                     .map(|transcript| Heard { transcript, on: Device::Service })
             }
             None => {
+                let listener = tools.listener(model.engine).ok_or(SpeechError::NoProgram)?;
                 let total = model.size;
                 let path = self
                     .models
@@ -243,14 +282,14 @@ impl Speech {
                 let request = Request {
                     folder: &self.folder,
                     model: &path,
-                    dtw: &model.dtw,
+                    dtw: (model.engine == Engine::Whisper).then_some(model.dtw.as_str()),
                     work: &work,
                     language,
                     threads: whisper::threads(),
                     card: settings.graphics_card,
                 };
                 let staged = &mut |stage| on_step(step_of(stage));
-                whisper::transcribe(&tools.ffmpeg, &tools.whisper, video, &request, stop, staged).await
+                whisper::transcribe(&tools.ffmpeg, listener, video, &request, stop, staged).await
             }
         };
         let keep_work = service.is_some()
@@ -302,7 +341,7 @@ mod tests {
         .unwrap();
         assert!(speech.settings().graphics_card);
         let chosen = Settings {
-            model: "tiny".into(),
+            model: "cohere-transcribe-2.0".into(),
             language: Some("es".into()),
             every_download: true,
             graphics_card: false,
@@ -312,11 +351,26 @@ mod tests {
         };
         speech.save_settings(&chosen).unwrap();
         assert_eq!(speech.settings(), chosen);
-        assert_eq!(speech.settings().model().name, "Tiny");
+        assert_eq!(speech.settings().model().name, "Cohere Transcribe");
         assert_eq!(speech.settings().service_model(Cloud::Own), "large-v3");
         assert_eq!(speech.settings().service_model(Cloud::Gemini), "gemini-transcribe-1");
-        let gone = Settings { model: "a model no longer offered".into(), ..chosen };
-        assert_eq!(gone.model().id, "large-v3-turbo-q5_0");
+        for gone in ["a model no longer offered", "tiny", "large-v3"] {
+            let gone = Settings { model: gone.into(), ..chosen.clone() };
+            assert_eq!(gone.model().id, "large-v3-turbo-q5_0");
+        }
+    }
+
+    #[test]
+    fn a_language_the_picked_model_does_not_know_is_heard_by_the_one_that_hears_any() {
+        let settings = |language: Option<&str>| Settings {
+            model: "cohere-transcribe-2.0".into(),
+            language: language.map(Into::into),
+            ..Settings::default()
+        };
+        assert_eq!(settings(None).listening_model().name, "Cohere Transcribe");
+        assert_eq!(settings(Some("ja")).listening_model().name, "Cohere Transcribe");
+        assert_eq!(settings(Some("ru")).listening_model().name, "Large v3 Turbo");
+        assert_eq!(settings(Some("ru")).model().name, "Cohere Transcribe", "what was picked stays picked");
     }
 
     #[test]
@@ -338,35 +392,60 @@ mod tests {
 
     /// The JFK sample whisper.cpp ships (public domain), as a video's sound, listened to for real by whisper-cli
     /// (`CHAYA_WHISPER`) with the Tiny model (`CHAYA_WHISPER_MODEL`), the sound made by ffmpeg (`CHAYA_FFMPEG`). CI sets
-    /// all three; without them this test says it was skipped.
+    /// all three; without them this test says it was skipped. Tiny is no longer offered, but runs as the offered
+    /// Whisper does and is small enough for CI to fetch.
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it() {
-        let whisper = crate::test_tools::whisper("the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it");
-        let model = crate::test_tools::whisper_model("the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it");
-        let ffmpeg = crate::test_tools::ffmpeg("the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it");
+    async fn the_jfk_sample_comes_back_from_whisper_as_what_was_said_saved_next_to_it() {
+        let test = "the_jfk_sample_comes_back_from_whisper_as_what_was_said_saved_next_to_it";
+        let program = crate::test_tools::whisper(test);
+        let model = crate::test_tools::whisper_model(test);
+        let ffmpeg = crate::test_tools::ffmpeg(test);
+        // With CHAYA_WHISPER_VULKAN too (Windows, with a Vulkan driver that runs on the processor), the Vulkan build.
         let vulkan = crate::test_tools::whisper_vulkan();
-        let (Some(whisper), Some(model), Some(ffmpeg)) = (whisper, model, ffmpeg) else {
+        let (Some(program), Some(model), Some(ffmpeg)) = (program, model, ffmpeg) else {
             return;
         };
+        let whisper = Whisper { program, vulkan: vulkan.program };
+        let tools = Tools { ffmpeg, whisper, cohere: None };
+        the_jfk_sample_is_heard(models::find("tiny").unwrap(), &model, &tools, vulkan.expect_card).await;
+    }
+
+    /// The same, by chaya-listen (`CHAYA_LISTEN`, and `CHAYA_LISTEN_VULKAN`) with Cohere Transcribe Nano
+    /// (`CHAYA_LISTEN_MODEL`), which does not say which language it heard: that it is English comes from the words.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_jfk_sample_comes_back_from_cohere_as_what_was_said_saved_next_to_it() {
+        let test = "the_jfk_sample_comes_back_from_cohere_as_what_was_said_saved_next_to_it";
+        let program = crate::test_tools::listen(test);
+        let model = crate::test_tools::listen_model(test);
+        let ffmpeg = crate::test_tools::ffmpeg(test);
+        let vulkan = crate::test_tools::listen_vulkan();
+        let (Some(program), Some(model), Some(ffmpeg)) = (program, model, ffmpeg) else {
+            return;
+        };
+        let whisper = Whisper { program: PathBuf::from("no whisper"), vulkan: None };
+        let tools = Tools { ffmpeg, whisper, cohere: Some(Whisper { program, vulkan: vulkan.program }) };
+        let nano = models::find("cohere-transcribe-2.0-nano").unwrap();
+        the_jfk_sample_is_heard(nano, &model, &tools, vulkan.expect_card).await;
+    }
+
+    async fn the_jfk_sample_is_heard(model: &Model, file: &Path, tools: &Tools, card: bool) {
         let dir = tempfile::tempdir().unwrap();
         // The model where Chaya keeps it, as if fetched before; nothing is fetched here.
         let speech = Speech::with_source(dir.path().join("speech"), "http://127.0.0.1:9");
-        let tiny = models::find("tiny").unwrap();
-        let settings = Settings { model: tiny.id.clone(), ..Settings::default() };
+        let settings = Settings::default();
         std::fs::create_dir_all(dir.path().join("speech").join("models")).unwrap();
-        std::fs::copy(&model, speech.models.path(tiny)).unwrap();
+        std::fs::copy(file, speech.models.path(model)).unwrap();
         let downloads = dir.path().join("Downloads");
         std::fs::create_dir_all(&downloads).unwrap();
         let video = downloads.join("Inaugural address.m4a");
         std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/jfk.m4a"), &video).unwrap();
-        // With CHAYA_WHISPER_VULKAN too (Windows, with a Vulkan driver that runs on the processor), the Vulkan build.
-        let card = vulkan.expect_card;
-        let tools = Tools { ffmpeg, whisper: Whisper { program: whisper, vulkan: vulkan.program } };
         let (_tx, stop) = watch::channel(false);
         let mut steps = Vec::new();
 
         let made = speech
-            .make(1, &video, &settings, None, &tools, &Client::new(), &stop, &|_| true, &mut |s| steps.push(s))
+            .make_with(model, 1, &video, &settings, None, tools, &Client::new(), &stop, &|_| true, &mut |s| {
+                steps.push(s)
+            })
             .await
             .unwrap();
 
@@ -387,8 +466,9 @@ mod tests {
 
         // A file Chaya may not write (the person's own, next to their own video) is left as it is.
         std::fs::write(&made.path, "theirs").unwrap();
-        let taken =
-            speech.make(1, &video, &settings, None, &tools, &Client::new(), &stop, &|_| false, &mut |_| {}).await;
+        let taken = speech
+            .make_with(model, 1, &video, &settings, None, tools, &Client::new(), &stop, &|_| false, &mut |_| {})
+            .await;
         assert_eq!(taken.err(), Some(SpeechError::Taken));
         assert_eq!(std::fs::read_to_string(&made.path).unwrap(), "theirs");
     }
@@ -410,7 +490,8 @@ mod tests {
         let endpoint = cloud::endpoint(Cloud::Own, Some(&stand_in.url("/v1")), None).unwrap();
         let ask = Ask { cloud: Cloud::Own, endpoint: &endpoint, model: "large-v3", language: None };
         let speech = Speech::with_source(dir.path().join("speech"), "http://127.0.0.1:9");
-        let tools = Tools { ffmpeg, whisper: Whisper { program: dir.path().join("no whisper"), vulkan: None } };
+        let tools =
+            Tools { ffmpeg, whisper: Whisper { program: dir.path().join("no whisper"), vulkan: None }, cohere: None };
         let video = dir.path().join("Clip.mp4");
         std::fs::write(&video, b"video").unwrap();
         let (_tx, stop) = watch::channel(false);
@@ -471,7 +552,8 @@ mod tests {
         let endpoint = cloud::endpoint(Cloud::Own, Some(&stand_in.url("/v1")), Some("sk-own-secret".into())).unwrap();
         let ask = Ask { cloud: Cloud::Own, endpoint: &endpoint, model: "large-v3", language: None };
         let speech = Speech::with_source(dir.path().join("speech"), "http://127.0.0.1:9");
-        let tools = Tools { ffmpeg: ffmpeg.clone(), whisper: Whisper { program: dir.path().join("no"), vulkan: None } };
+        let whisper = Whisper { program: dir.path().join("no"), vulkan: None };
+        let tools = Tools { ffmpeg: ffmpeg.clone(), whisper, cohere: None };
         let video = dir.path().join("Long.mp4");
         std::fs::write(&video, b"video").unwrap();
         let (_tx, stop) = watch::channel(false);
@@ -514,7 +596,7 @@ mod tests {
         let bad_ffmpeg = dir.path().join("bad-ffmpeg");
         std::fs::write(&bad_ffmpeg, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(&bad_ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let bad_tools = Tools { ffmpeg: bad_ffmpeg, whisper: tools.whisper.clone() };
+        let bad_tools = Tools { ffmpeg: bad_ffmpeg, ..tools.clone() };
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(work.join(cloud::PROGRESS_FILE), b"{}").unwrap();
         let err = speech

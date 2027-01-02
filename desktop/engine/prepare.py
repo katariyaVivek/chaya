@@ -14,6 +14,9 @@ The result is desktop/app/src-tauri/engine/, which the installer carries (tauri.
                         (build_whisper.sh makes it; without it, Make subtitles is not offered)
     engine/whisper-cli-vulkan.exe  the same, on the graphics card, when given with --whisper-vulkan (build_whisper.sh
                         windows-vulkan; without it, subtitles are made on the processor)
+    engine/chaya-listen.exe  what Cohere Transcribe makes subtitles in, when given with --listen (build_listen.sh makes
+                        it; without it, that model is not offered)
+    engine/chaya-listen-vulkan.exe  the same, on the graphics card, when given with --listen-vulkan
     engine/box/         the Python search plugins run in, sealed off (chaya_engine/box.py): python.wasm, its library, and
                         the runner the phone's box uses too
     engine/run.py       what the app starts: `python -I run.py extract URL --cache DIR ...`
@@ -80,6 +83,10 @@ def main(argv=None):
                         help='the whisper-cli build_whisper.sh made, with its whisper-LICENSE.txt beside it')
     parser.add_argument('--whisper-vulkan', type=Path,
                         help='the whisper-cli-vulkan.exe build_whisper.sh made, with its whisper-vulkan-LICENSE.txt')
+    parser.add_argument('--listen', type=Path,
+                        help='the chaya-listen build_listen.sh made, with its listen-LICENSE.txt beside it')
+    parser.add_argument('--listen-vulkan', type=Path,
+                        help='the chaya-listen-vulkan.exe build_listen.sh made, with its listen-vulkan-LICENSE.txt')
     args = parser.parse_args(argv)
 
     out = args.out
@@ -88,7 +95,7 @@ def main(argv=None):
     out.mkdir(parents=True)
 
     manifest = {'packages': {}, 'python': None, 'quickjs': None, 'ffmpeg': None, 'whisper': None,
-                'whisper_vulkan': None, 'box': BOX['version']}
+                'whisper_vulkan': None, 'listen': None, 'listen_vulkan': None, 'box': BOX['version']}
     if not args.host:
         unpack_python(args.python_zip or download(PYTHON), out / 'python')
         manifest['python'] = PYTHON['version']
@@ -107,6 +114,13 @@ def main(argv=None):
                                                    r'whisper\.cpp (\S+), built from')
     elif args.whisper:
         print('No --whisper-vulkan: subtitles are made on the processor only.')
+    if args.listen:
+        manifest['listen'] = place_program(args.listen, out, 'listen', r'transcribe\.cpp (\S+), built from')
+    elif args.whisper:
+        print('No --listen: Cohere Transcribe is not offered.')
+    if args.listen_vulkan:
+        manifest['listen_vulkan'] = place_program(args.listen_vulkan, out, 'listen-vulkan',
+                                                  r'transcribe\.cpp (\S+), built from')
     manifest['packages'] = install_packages(out / 'packages', for_windows=not args.host)
     copy_engine(out / 'packages' / 'chaya_engine')
     place_box(args.box_zip or download(BOX), out / 'box')
@@ -178,7 +192,8 @@ def place_program(program, out, name, version):
     version its licence names (by the pattern [version])."""
     licence = program.with_name(f'{name}-LICENSE.txt')
     if not program.is_file() or not licence.is_file():
-        raise SystemExit(f'{program} or its {name}-LICENSE.txt is missing. Make them with build_{name}.sh.')
+        raise SystemExit(f'{program} or its {name}-LICENSE.txt is missing. Make them with '
+                         f'build_{name.removesuffix("-vulkan")}.sh.')
     shutil.copy2(program, out / program.name)
     (out / 'licenses').mkdir(exist_ok=True)
     shutil.copy2(licence, out / 'licenses' / f'{name}.txt')
