@@ -366,6 +366,7 @@ GOOD = {'name': 'Moon', 'link': f'magnet:?xt=urn:btih:{HASH}', 'size': 1, 'seeds
     {'name': 'Moon', 'link': 'file:///etc/passwd'}, {'name': 'Moon', 'link': 'intent://x#Intent;end'}])
 def test_a_row_no_honest_plugin_tells_leads_nowhere_and_costs_only_itself(web, monkeypatch, row):
     address = publish(web)
+    web.plugins.load(address, web.cache)
     monkeypatch.setattr(web.search, '_on_the_internet', lambda address: address.is_global)
     web.box = Says(json.dumps({'rows': [row, GOOD], 'over': None}))
     links = {result['url'] for result in ask(web, address)['results']}
@@ -380,6 +381,7 @@ def test_a_row_no_honest_plugin_tells_leads_nowhere_and_costs_only_itself(web, m
 ])
 def test_non_canonical_private_and_numeric_tld_hosts_are_dropped_every_way_in(web, monkeypatch, host):
     address = publish(web)
+    web.plugins.load(address, web.cache)
     monkeypatch.setattr(web.search, '_on_the_internet', lambda addr: addr.is_global)
     bad_torrent = f'http://{host}/moon.torrent'
     bad_page = f'http://{host}/moon'
@@ -403,6 +405,7 @@ def test_non_canonical_private_and_numeric_tld_hosts_are_dropped_every_way_in(we
 ])
 def test_public_domains_and_ips_pass_every_way_in(web, monkeypatch, host):
     address = publish(web)
+    web.plugins.load(address, web.cache)
     monkeypatch.setattr(web.search, '_on_the_internet', lambda addr: addr.is_global)
     torrent_url = f'https://{host}/moon.torrent'
     page_url = f'https://{host}/moon'
@@ -427,3 +430,64 @@ def test_a_box_that_says_nonsense_is_a_plugin_without_an_answer(web, said):
     web.box = Says(said)
     answer = ask(web, publish(web))
     assert answer.get('results') == [] or answer['error']['kind'] == 'unavailable'
+
+
+def test_plugin_download_blocks_local_refuses_redirects_and_ignores_proxy_and_netrc(web, monkeypatch, tmp_path, capsys):
+    import requests
+    from chaya_engine import cli
+    from test_search import _start_local_server
+
+    proxy, proxy_asked = _start_local_server('127.0.0.1', status_code=200, body=b'proxied')
+    local, local_asked = _start_local_server('127.0.0.2', status_code=200, body=PLUGIN.encode())
+    netrc = tmp_path / 'netrc'
+    netrc.write_text('machine 127.0.0.1 login alice password secret\nmachine 127.0.0.2 login bob password secret\n')
+    netrc.chmod(0o600)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setenv('NETRC', str(netrc))
+        monkeypatch.setattr(web.search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+
+        # 1. Public download succeeds without proxy or netrc Authorization header, via both Chaquopy and CLI.
+        address = publish(web)
+        assert status(web, address) == [(True, None)]
+        assert cli.main(['sites', '--cache', str(tmp_path / 'cli_ok'), '--site', address]) == 0
+        cli_ok = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert [(site['plugin'], site['problem']) for site in cli_ok['sites']] == [(True, None)]
+
+        # 2. Redirect from public (127.0.0.1) to local (127.0.0.2) is refused (allow_redirects=False preserved).
+        web.pages['/someone/plugins/main/engines/redirected.py'] = (
+            302, {'Location': f'http://127.0.0.2:{local.server_port}/someone/plugins/main/engines/redirected.py'}, b'')
+        with pytest.raises(web.search._Refused) as refused:
+            web.plugins._fetch(f'{web.address}/someone/plugins/main/engines/redirected.py')
+        assert refused.value.status == 302
+
+        # 3. Direct local address is blocked by _PublicAdapter via _fetch, Chaquopy (own_sites.status), and CLI.
+        with pytest.raises(requests.RequestException):
+            web.plugins._fetch(f'http://127.0.0.2:{local.server_port}/someone/plugins/main/engines/localonly.py')
+        monkeypatch.setattr(web.plugins, '_RAW', f'http://127.0.0.2:{local.server_port}')
+        local_plugin = FILE.replace('moonsite', 'localonly')
+        assert status(web, local_plugin) == [(True, 'network')]
+        assert cli.main(['sites', '--cache', str(tmp_path / 'cli_local'), '--site', local_plugin]) == 0
+        cli_local = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert [(site['plugin'], site['problem']) for site in cli_local['sites']] == [(True, 'network')]
+
+        # 4. Size limit (_MOST_BYTES) is still enforced.
+        monkeypatch.setattr(web.plugins, '_RAW', web.address)
+        web.pages['/someone/plugins/main/engines/huge.py'] = (200, {}, b'x' * (web.plugins._MOST_BYTES + 1))
+        with pytest.raises(web.plugins.NotAPlugin):
+            web.plugins._fetch(f'{web.address}/someone/plugins/main/engines/huge.py')
+
+        assert proxy_asked == []
+        assert local_asked == []
+        assert web.asked and all('Authorization' not in req['headers'] for req in web.asked)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        local.shutdown()
+        local.server_close()
+

@@ -385,12 +385,18 @@ def test_a_server_is_asked_at_the_address_its_name_leads_to(web, monkeypatch):
 
 
 def test_a_name_that_leads_home_once_it_was_judged_is_not_followed(web, monkeypatch):
-    monkeypatch.setattr(search, '_on_the_internet', lambda address: address.is_global)
-    names_lead_to(monkeypatch, '1.1.1.1', '127.0.0.1')
-    list_on_films_example(web)
+    local, local_asked = _start_local_server('127.0.0.2', status_code=206, body=b'x')
+    try:
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: address.is_global or str(address) == '127.0.0.1')
+        names_lead_to(monkeypatch, '1.1.1.1', '127.0.0.2')
+        url = f'http://films.example:{local.server_port}/clip.mp4'
+        web.json('/links', {'hits': {'hits': [{'_source': {'url': url}}]}})
 
-    assert found('odcrawler', 'clip') == []
-    assert not web.asked_for('/clip.mp4')
+        assert found('odcrawler', 'clip') == []
+        assert local_asked == []
+    finally:
+        local.shutdown()
+        local.server_close()
 
 
 # --- The Internet Archive ---
@@ -667,4 +673,60 @@ def test_search_ytdlp_uses_public_rh_and_ignores_proxy(monkeypatch):
     finally:
         proxy.shutdown()
         proxy.server_close()
+
+
+def test_search_fetch_blocks_local_and_redirect_and_ignores_proxy_and_netrc(web, monkeypatch, tmp_path, capsys):
+    import requests
+    from chaya_engine import catalogs
+
+    proxy, proxy_asked = _start_local_server('127.0.0.1', status_code=200, body=b'proxied')
+    local, local_asked = _start_local_server('127.0.0.2', status_code=200, body=b'["secret"]')
+    netrc = tmp_path / 'netrc'
+    netrc.write_text('machine 127.0.0.1 login alice password secret\nmachine 127.0.0.2 login bob password secret\n')
+    netrc.chmod(0o600)
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        proxy_url = f'http://127.0.0.1:{proxy.server_port}'
+        for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            monkeypatch.setenv(name, proxy_url)
+        monkeypatch.setenv('NETRC', str(netrc))
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+
+        web.pages['/ok'] = (200, {'Content-Type': 'text/plain'}, b'hello')
+        web.pages['/hop'] = (302, {'Location': f'http://127.0.0.2:{local.server_port}/admin'}, b'')
+
+        assert search._fetch(web.address + '/ok') == 'hello'
+        with pytest.raises(requests.RequestException):
+            search._fetch(f'http://127.0.0.2:{local.server_port}/admin')
+        with pytest.raises(requests.RequestException):
+            search._fetch(web.address + '/hop')
+
+        # End-to-end NASA search (catalogs._nasas_file) through both Chaquopy (search.search) and CLI (cli.main).
+        monkeypatch.setattr(catalogs, 'NASA', web.address + '/nasa')
+        monkeypatch.setattr(catalogs, '_https', search._escaped)
+        web.json('/nasa', {'collection': {'items': [
+            {'href': f'http://127.0.0.2:{local.server_port}/asset.json',
+             'data': [{'title': 'Moon direct', 'nasa_id': 'd1', 'media_type': 'video', 'date_created': '2024-01-01T00:00:00Z'}]},
+            {'href': web.address + '/hop',
+             'data': [{'title': 'Moon hop', 'nasa_id': 'h1', 'media_type': 'video', 'date_created': '2024-01-01T00:00:00Z'}]},
+        ]}})
+
+        direct_answer = json.loads(search.search('nasa', 'moon', 'video', str(tmp_path)))
+        assert direct_answer['error']['kind'] == 'network'
+
+        assert cli.main(['search', 'nasa', '--cache', str(tmp_path), '--kind', 'video', '--', 'moon']) == 0
+        cli_answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert cli_answer['error']['kind'] == 'network'
+
+        assert proxy_asked == []
+        assert local_asked == []
+        assert web.asked and all('Authorization' not in req['headers'] for req in web.asked)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        local.shutdown()
+        local.server_close()
+
 
