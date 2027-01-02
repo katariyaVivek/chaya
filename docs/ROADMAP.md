@@ -131,6 +131,9 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 
 ## Merged since 0.6.0
 
+- **Smaller Android APK with on-demand torrent engine.** Done: native libraries are compressed in the APK and
+  `libtorrent4j`'s native library is fetched once (~6 MB, verified by pinned SHA-256) through a shared `parts/`
+  module the first time a torrent is saved or resumed, cutting the `arm64-v8a` APK under 40 MB with a CI size cap.
 - **Saying when a newer Chaya is out, on the phone.** Done: once a day after opening, Chaya asks GitHub Releases
   ([#500](https://github.com/katariyaVivek/chaya/pull/500)), shows a signal dot on Home's Settings button and a plain
   row in Settings that opens the release page in the phone's browser, and documents it in the privacy policy.

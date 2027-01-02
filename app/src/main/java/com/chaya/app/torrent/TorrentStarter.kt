@@ -132,7 +132,8 @@ internal fun TorrentsExplained(onDownload: () -> Unit, onDismiss: () -> Unit) {
         Text(
             text = "A torrent comes from other people who have it, not from a website. While it downloads, they can see " +
                 "your IP address, and Chaya gives them the parts you already have.\n\n" +
-                "The sharing stops as soon as the download is done, paused or removed.",
+                "The sharing stops as soon as the download is done, paused or removed.\n\n" +
+                "The first time, Chaya also fetches its torrent engine (about 6 MB), once, and keeps it on your phone.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

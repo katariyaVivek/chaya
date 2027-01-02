@@ -15,6 +15,9 @@ import com.chaya.app.download.AndroidNetworkMonitor
 import com.chaya.app.download.CompletionNotices
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.NetworkMonitor
+import com.chaya.app.parts.LibtorrentPart
+import com.chaya.app.parts.LibtorrentPartProvider
+import com.chaya.app.parts.PinnedPartFetcher
 import com.chaya.app.platform.DeferredLinkResolver
 import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.EngineUpdater
@@ -142,6 +145,9 @@ class ChayaApplication : Application() {
 
     /** The speech models, fetched once from Hugging Face and checked against their pinned sums. */
     val speechModels: com.chaya.app.speech.SpeechModels by lazy { com.chaya.app.speech.SpeechModels(File(filesDir, "speech")) }
+
+    /** On-demand app parts (such as the torrent engine), fetched once over HTTPS and verified against pinned SHA-256 sums. */
+    val parts: PinnedPartFetcher by lazy { PinnedPartFetcher(File(filesDir, "parts")) }
     /** Subtitles made by a service with the person's own key, when they choose it. */
     val cloudListener: com.chaya.app.speech.CloudListener by lazy { com.chaya.app.speech.CloudListener() }
     /** *Make subtitles*: a video listened to on the phone, its lines kept as its subtitles. */
@@ -271,13 +277,23 @@ class ChayaApplication : Application() {
         LeakWatching.install(this)
         CrashReporter.install(this, eventLog)
         val dao = database.downloadDao()
+        val torrentPart = if (TorrentDownloader.runsOn()) {
+            LibtorrentPart.forAbis()?.let { LibtorrentPartProvider(parts, it) }
+        } else {
+            null
+        }
         downloadManager = DownloadManager(
             this, dao, eventLog = eventLog,
             archiveLister = ProfileLister(platformEngine, WebViewSignIn(this)),
             subtitles = subtitles,
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
             networkMonitor = networkMonitor,
-            torrents = if (TorrentDownloader.runsOn()) LibtorrentDownloader() else null,
+            torrents = if (TorrentDownloader.runsOn()) {
+                LibtorrentDownloader(prepareNative = torrentPart?.let { provider -> { provider.ensureReady() } })
+            } else {
+                null
+            },
+            torrentPart = torrentPart,
             deferredResolver = DeferredLinkResolver(platformEngine),
         )
         // Read any cached Android update off the main thread so a known update shows straight away.

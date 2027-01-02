@@ -23,6 +23,8 @@ import com.chaya.app.database.DownloadEntity
 import com.chaya.app.diagnostics.ChayaEvent
 import com.chaya.app.diagnostics.EventLog
 import com.chaya.app.model.DetectedMedia
+import com.chaya.app.parts.PartFetchException
+import com.chaya.app.parts.TorrentPartProvider
 import com.chaya.app.streaming.Media3StreamExporter
 import com.chaya.app.streaming.StreamDownloader
 import com.chaya.app.streaming.StreamExporter
@@ -109,6 +111,8 @@ class DownloadManager(
     private val networkMonitor: NetworkMonitor? = null,
     /** Fetches torrents; null where Chaya can't. */
     private val torrents: TorrentDownloader? = null,
+    /** Supplies the native torrent library on demand; null when bundled or in unit tests using the Linux library. */
+    private val torrentPart: TorrentPartProvider? = null,
     /** Monotonic clock in milliseconds for transfer speed sampling; replaced in tests. */
     private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
     /** Copies finished files to public storage (MediaStore); replaced in tests. */
@@ -155,6 +159,7 @@ class DownloadManager(
         networkJob = null
         deferredLookups.clear()
         deferredSlots.clear()
+        torrentPartWaits.clear()
         // Replace with a fresh SupervisorJob only after every child of the drained job has finished, so nothing
         // in flight during drain can spawn a surviving child while mid-test callers can still reuse the manager.
         val next = SupervisorJob()
@@ -994,7 +999,7 @@ class DownloadManager(
                         filePath = place.absolutePath,
                         state = DownloadState.DOWNLOADING,
                         title = title,
-                        step = DownloadStep.FindingPeople,
+                        step = initialTorrentStep(),
                     )
                     if (freeBytes(saveDir) < MIN_FREE_BYTES_TO_START) {
                         val failed = task.copy(state = DownloadState.FAILED, step = null, error = DownloadError.StorageFull)
@@ -1037,6 +1042,7 @@ class DownloadManager(
             }
             val stopRun = newRun(id)
             deferredLookups.remove(id)?.cancel()
+            torrentPartWaits.remove(id)?.cancel()
             archiveListFreshness.remove(id)
             archiveDeferredRefusals.remove(id)
             val paused = current.copy(
@@ -1149,7 +1155,7 @@ class DownloadManager(
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
                     val current = find(id)?.takeIf(canTake) ?: return@synchronized false
-                    apply(current.copy(state = DownloadState.DOWNLOADING, error = null, step = DownloadStep.FindingPeople))
+                    apply(current.copy(state = DownloadState.DOWNLOADING, error = null, step = initialTorrentStep()))
                     runTorrent(id, newRun(id))
                     true
                 }
@@ -1273,6 +1279,7 @@ class DownloadManager(
             if (!current.state.isUnderway) return@synchronized null
             newRun(id)
             deferredLookups.remove(id)?.cancel()
+            torrentPartWaits.remove(id)?.cancel()
             archiveListFreshness.remove(id)
             archiveDeferredRefusals.remove(id)
             val cancelled = current.copy(
@@ -1558,6 +1565,7 @@ class DownloadManager(
      */
     private fun deleteTorrent(t: DownloadTask, activePack: Job? = null) {
         val folder = torrentFolder(t)
+        torrentPartWaits.remove(t.id)?.cancel()
         val stopped = torrents?.stop(t.id)
         t.exportedUri?.let(galleryExporter::delete)
         scope.launch {
@@ -1752,6 +1760,18 @@ class DownloadManager(
     /** Held while a torrent is looked for among the downloads and added, so two taps of one link add it once. */
     private val torrentStarts = Mutex()
 
+    /** In-flight on-demand torrent-engine part waits keyed by download id, cancelled on pause/cancel/delete. */
+    private val torrentPartWaits = ConcurrentHashMap<Long, Job>()
+
+    private fun initialTorrentStep(): DownloadStep {
+        val part = torrentPart
+        return if (part != null && !part.isInstalledFast()) {
+            DownloadStep.GettingPart(part.label, 0L, part.downloadBytes)
+        } else {
+            DownloadStep.FindingPeople
+        }
+    }
+
     /** Where torrent [t] keeps its files, which stay there once it is whole. */
     private fun torrentFolder(t: DownloadTask): File {
         val path = File(t.filePath ?: File(saveDir, t.fileName).path)
@@ -1763,8 +1783,57 @@ class DownloadManager(
     private fun runTorrent(id: Long, run: Long) {
         val t = find(id) ?: return
         val torrents = torrents ?: return failRun(id, run, TorrentException("Torrents can't be downloaded here"))
-        // It would only look for people it cannot reach
-        if (networkMonitor?.isCurrentlyOnline() == false) return waitForNetwork(id, run)
+        val part = torrentPart
+        if (part == null) {
+            // It would only look for people it cannot reach
+            if (networkMonitor?.isCurrentlyOnline() == false) return waitForNetwork(id, run)
+            startTorrentEngine(id, run, t, torrents)
+            return
+        }
+        val installed = part.isInstalledFast()
+        if (!installed) {
+            if (networkMonitor?.isCurrentlyOnline() == false) {
+                return failRun(id, run, PartFetchException.offline(part.label, part.downloadBytes))
+            }
+            if (freeBytes(saveDir) < part.requiredFreeBytes) {
+                return failRun(id, run, IOException("No space left on device"))
+            }
+            setStep(id, DownloadStep.GettingPart(part.label, 0L, part.downloadBytes))
+        } else if (networkMonitor?.isCurrentlyOnline() == false) {
+            return waitForNetwork(id, run)
+        }
+        torrentPartWaits.remove(id)?.cancel()
+        lateinit var waitJob: Job
+        waitJob = scope.launch {
+            try {
+                part.ensureReady { done, total ->
+                    withRun(id, run) {
+                        setStep(id, DownloadStep.GettingPart(part.label, done, total))
+                    }
+                }
+                // Re-check after the wait: a pause, cancel, delete, or newer run wins.
+                synchronized(lockOf(id)) {
+                    if (runOf(id) != run) return@launch
+                    val current = find(id)?.takeIf { it.state == DownloadState.DOWNLOADING } ?: return@launch
+                    if (networkMonitor?.isCurrentlyOnline() == false) {
+                        waitForNetwork(id, run)
+                        return@launch
+                    }
+                    setStep(id, DownloadStep.FindingPeople)
+                    startTorrentEngine(id, run, current, torrents)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failRun(id, run, e)
+            } finally {
+                torrentPartWaits.remove(id, waitJob)
+            }
+        }
+        torrentPartWaits[id] = waitJob
+    }
+
+    private fun startTorrentEngine(id: Long, run: Long, t: DownloadTask, torrents: TorrentDownloader) {
         torrents.start(id, t.url, torrentFolder(t), object : TorrentDownloader.Listener {
             override fun found(name: String, totalBytes: Long, hereBytes: Long) {
                 val here = find(id) ?: return
@@ -1837,6 +1906,7 @@ class DownloadManager(
             synchronized(lockOf(t.id)) {
                 // Not one whose files are all here and only being packed
                 if (find(t.id)?.step is DownloadStep.FetchingFiles) return@synchronized
+                torrentPartWaits.remove(t.id)?.cancel()
                 waitForNetwork(t.id)
                 torrents?.stop(t.id)
             }
@@ -3625,6 +3695,7 @@ class DownloadManager(
         is DownloadStep.FindingPosts,
         DownloadStep.FindingVideo,
         DownloadStep.FindingPeople,
+        is DownloadStep.GettingPart,
         DownloadStep.Joining,
         is DownloadStep.SavingAsMp4 -> false
     }

@@ -92,6 +92,8 @@ a new phone.
   deletes them all.
 - Newer copies of yt-dlp, yt-dlp-ejs and gallery-dl fetched from PyPI, and when they were checked:
   **on your phone only**, in app-private files.
+- The torrent engine (`libtorrent4j.so`), fetched once the first time you save or resume a torrent on Android 9 and
+  newer: **on your phone only**, in app-private files (marked read-only and verified by SHA-256 before every load).
 - When Chaya last checked GitHub for a newer Android release, the ETag from that response, and the
   newest version seen with its release page link: **on your phone only**, in an app-private file.
 - Diagnostics (crash reports and an event log, with addresses stripped of any embedded credentials,
@@ -127,7 +129,10 @@ Chaya talks only to the sites involved in what you do:
   search found is held in memory for five minutes, so the same search does not ask again. When you press *Save* on a
   result that is a web page, Chaya reads that page from your device, and the players and files it names, without cookies
   and never on your own network;
-- for a torrent, only when you download one: the people who share it, and the servers that bring them together (the
+- for a torrent, only when you download one: the first time on Android 9 and newer, Chaya contacts Maven Central
+  (`repo1.maven.org`) once over HTTPS with no cookies to fetch the pinned ~6 MB torrent engine (`libtorrent4j`),
+  verifies its exact size and SHA-256 before unpacking or loading it, and keeps it in app-private storage so later
+  torrents (and updates with the same pin) do not fetch it again. Then, the people who share the torrent, and the servers that bring them together (the
   trackers its link names, and the public directory of torrents called DHT, reached first through dht.libtorrent.org and
   the like). All of them can see your IP address and which torrent it is, and while it downloads Chaya gives the people
   sharing it the parts of its files that you already have. It ends as soon as the download is done, paused or removed.
