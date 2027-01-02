@@ -18,11 +18,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -71,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -101,6 +106,8 @@ import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
 import com.chaya.app.ChayaApplication
 import com.chaya.app.R
+import com.chaya.app.cut.CutEngine
+import com.chaya.app.cut.CutPlan
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.displayTitle
 import com.chaya.app.library.FileKind
@@ -140,6 +147,7 @@ import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.PlayerBackdrop
+import com.chaya.app.ui.theme.StageAmber
 import com.chaya.app.ui.theme.isLargeText
 import java.io.File
 import kotlin.math.roundToInt
@@ -313,6 +321,10 @@ private fun PlayerScreenContent(
     var tallFullScreen by rememberSaveable { mutableStateOf(false) }
     // The settings: speed, Loop video, the sleep timer, and Lock screen
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var activeCut by remember(taskId) { mutableStateOf<CutPlan?>(null) }
+    var showCutSheet by rememberSaveable(taskId) { mutableStateOf(false) }
+    var dialTargetMs by remember(taskId) { mutableLongStateOf(0L) }
+    var previewCut by remember(taskId) { mutableStateOf<CutPlan?>(null) }
     var speed by rememberSaveable { mutableFloatStateOf(1f) }
     var loop by rememberSaveable { mutableStateOf(false) }
     var sleep by remember { mutableStateOf<SleepTimer>(SleepTimer.Off) }
@@ -355,6 +367,9 @@ private fun PlayerScreenContent(
             override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
                 sleep = PlaybackCommands.sleepTimerFromBundle(extras)
                 PlaybackCommands.failureSentenceFromBundle(extras)?.let { failure = it }
+                if (PlaybackCommands.timeCutFromBundle(extras) == null && !showCutSheet) {
+                    activeCut = null
+                }
             }
         }
         val future = MediaController.Builder(nullSafeBindContext(context), token)
@@ -549,6 +564,7 @@ private fun PlayerScreenContent(
                 seekingState.value?.let { controller?.seekTo((it * currentLengthMs).toLong()) }
                 seekingState.value = null
             },
+            onSeekCancel = { seekingState.value = null },
             onBack = {
                 controller?.let { active ->
                     active.seekTo((active.currentPosition - SKIP_MS).coerceAtLeast(0))
@@ -686,6 +702,33 @@ private fun PlayerScreenContent(
     val spans = remember(found, lengthMs) { highlightSpans(found?.items.orEmpty(), lengthMs) }
     val chosen = subtitles?.let { said -> choosingFrom?.let { from -> Clips.chosen(said.lines.size, from, choosingTo ?: from) } }
     val duration = lengthMs.takeIf { it > 0 }
+    val effectiveCutDurationMs = lengthMs.takeIf { it > 0L } ?: subtitles?.lines?.lastOrNull()?.end ?: 0L
+    val displayedCut = if (showCutSheet) previewCut else activeCut
+
+    fun openCutSheet() {
+        val lines = subtitles?.lines ?: return
+        val totalMs = effectiveCutDurationMs
+        if (totalMs <= 0L) return
+        val initialTarget = activeCut?.targetDurationMs?.coerceIn(minOf(CutEngine.MIN_TARGET_MS, totalMs), totalMs)
+            ?: defaultCutTargetMs(totalMs)
+        dialTargetMs = initialTarget
+        previewCut = activeCut?.takeIf { it.targetDurationMs == initialTarget }
+            ?: CutEngine.build(lines = lines, chapters = chapters, videoDurationMs = totalMs, targetDurationMs = initialTarget)
+        showCutSheet = true
+        touched = System.currentTimeMillis()
+    }
+
+    fun restoreCutAt(positionMs: Long) {
+        val current = activeCut ?: return
+        val updated = current.restoreAtPosition(positionMs)
+        if (updated == current) return
+        activeCut = updated
+        controller?.sendCustomCommand(
+            PlaybackCommands.SET_TIME_CUT,
+            PlaybackCommands.timeCutArgs(updated.toTimeCutSchedule(), seekToStart = false),
+        )
+        touched = System.currentTimeMillis()
+    }
 
     /** Keeps [wanted] as clips and opens the first on its timeline. */
     fun makeClips(wanted: List<NewClip>) {
@@ -844,6 +887,9 @@ private fun PlayerScreenContent(
                         onChapters = { showChapters = true },
                         onShare = { share(app, task) },
                         onSettings = { showSettings = true },
+                        hasSubtitles = subtitles != null,
+                        hasActiveCut = activeCut != null,
+                        onCut = ::openCutSheet,
                     )
                     SlimControls(
                         // Upright the row is narrow: the seek bar gets a row of its own
@@ -855,6 +901,8 @@ private fun PlayerScreenContent(
                         playing = playing,
                         subtitles = if (subtitles == null) null else showSubtitles,
                         actions = controls,
+                        cutPlan = displayedCut,
+                        onRestoreCutAt = if (!showCutSheet && activeCut != null) ::restoreCutAt else null,
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
@@ -905,8 +953,13 @@ private fun PlayerScreenContent(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
-                    if (chapters.isNotEmpty() || clips.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
+                    if (chapters.isNotEmpty() || clips.isNotEmpty() || subtitles != null) {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 12.dp),
+                        ) {
                             if (chapters.isNotEmpty()) {
                                 LiveChapterButton(
                                     chapters = chapters,
@@ -915,6 +968,7 @@ private fun PlayerScreenContent(
                                 )
                             }
                             if (clips.isNotEmpty()) ClipsButton(count = clips.size, onClick = { showClips = true })
+                            if (subtitles != null) CutButton(activePlan = activeCut, onClick = ::openCutSheet)
                         }
                     }
                 }
@@ -1011,6 +1065,8 @@ private fun PlayerScreenContent(
                     spans = spans,
                     playing = playing,
                     actions = controls,
+                    cutPlan = displayedCut,
+                    onRestoreCutAt = if (!showCutSheet && activeCut != null) ::restoreCutAt else null,
                 )
             }
         }
@@ -1118,6 +1174,10 @@ private fun PlayerScreenContent(
                         translations = VideoTranslations()
                         found = null
                         choosingFrom = null
+                        activeCut = null
+                        previewCut = null
+                        showCutSheet = false
+                        controller?.sendCustomCommand(PlaybackCommands.CLEAR_TIME_CUT, Bundle.EMPTY)
                         Toast.makeText(context, "Subtitles deleted", Toast.LENGTH_SHORT).show()
                     }
                 }) { Text("Delete") }
@@ -1338,6 +1398,53 @@ private fun PlayerScreenContent(
         )
     }
 
+    if (showCutSheet) {
+        val lines = subtitles?.lines
+        val currentPreview = previewCut
+        if (lines != null && currentPreview != null && effectiveCutDurationMs > 0L) {
+            CutSheet(
+                videoDurationMs = effectiveCutDurationMs,
+                targetMs = dialTargetMs,
+                plan = currentPreview,
+                onTargetChange = { nextTargetMs ->
+                    dialTargetMs = nextTargetMs
+                    previewCut = CutEngine.build(
+                        lines = lines,
+                        chapters = chapters,
+                        videoDurationMs = effectiveCutDurationMs,
+                        targetDurationMs = nextTargetMs,
+                    )
+                },
+                onPlayCut = {
+                    val chosenPlan = previewCut
+                    showCutSheet = false
+                    if (chosenPlan != null && !chosenPlan.isFullVideo && chosenPlan.keptSegments.isNotEmpty()) {
+                        activeCut = chosenPlan
+                        controller?.sendCustomCommand(
+                            PlaybackCommands.SET_TIME_CUT,
+                            PlaybackCommands.timeCutArgs(chosenPlan.toTimeCutSchedule(), seekToStart = true),
+                        )
+                    } else {
+                        activeCut = null
+                        controller?.sendCustomCommand(PlaybackCommands.CLEAR_TIME_CUT, Bundle.EMPTY)
+                        controller?.play()
+                    }
+                    previewCut = null
+                },
+                onFullVideo = {
+                    activeCut = null
+                    previewCut = null
+                    showCutSheet = false
+                    controller?.sendCustomCommand(PlaybackCommands.CLEAR_TIME_CUT, Bundle.EMPTY)
+                },
+                onDismiss = {
+                    previewCut = null
+                    showCutSheet = false
+                },
+            )
+        }
+    }
+
     if (showSettings) {
         PlayerSettingsSheet(
             speed = speed,
@@ -1512,6 +1619,7 @@ internal class ControlActions(
     val onPlayPause: () -> Unit,
     val onSubtitles: () -> Unit,
     val onTurn: () -> Unit,
+    val onSeekCancel: () -> Unit = {},
 )
 
 @Composable
@@ -1525,6 +1633,9 @@ internal fun FullScreenTopBar(
     onShare: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    hasSubtitles: Boolean = false,
+    hasActiveCut: Boolean = false,
+    onCut: () -> Unit = {},
 ) {
     Row(
         modifier = modifier
@@ -1560,6 +1671,16 @@ internal fun FullScreenTopBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+        if (hasSubtitles) {
+            RoundButton(onClick = onCut, label = "I have…") {
+                Icon(
+                    ChayaIcons.History,
+                    contentDescription = null,
+                    tint = if (hasActiveCut) StageAmber else NightInk,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
         if (canShare) {
@@ -1635,10 +1756,20 @@ internal fun SeekBar(
     actions: ControlActions,
     modifier: Modifier = Modifier,
     spans: List<ClosedFloatingPointRange<Float>> = emptyList(),
+    cutPlan: CutPlan? = null,
+    onRestoreCutAt: ((Long) -> Unit)? = null,
 ) {
     // The highlights, as amber strokes just under the track
     Box(modifier = modifier) {
-        SeekSlider(atMsProvider, lengthMs, marks, actions, Modifier.fillMaxWidth())
+        SeekSlider(
+            atMsProvider = atMsProvider,
+            lengthMs = lengthMs,
+            marks = marks,
+            actions = actions,
+            modifier = Modifier.fillMaxWidth(),
+            cutPlan = cutPlan,
+            onRestoreCutAt = onRestoreCutAt,
+        )
         HighlightMarks(spans, Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp))
     }
 }
@@ -1651,6 +1782,8 @@ internal fun SeekSlider(
     marks: List<Float>,
     actions: ControlActions,
     modifier: Modifier = Modifier,
+    cutPlan: CutPlan? = null,
+    onRestoreCutAt: ((Long) -> Unit)? = null,
 ) {
     val atMs = atMsProvider()
     val value = if (lengthMs > 0) (atMs.toFloat() / lengthMs).coerceIn(0f, 1f) else 0f
@@ -1662,31 +1795,82 @@ internal fun SeekSlider(
         disabledThumbColor = NightMuted,
         disabledInactiveTrackColor = PlayerOverlayTokens.seekTrackDisabled,
     )
+    var restoredTap by remember { mutableStateOf(false) }
+    val tapRestoreModifier = if (cutPlan != null && onRestoreCutAt != null && enabled) {
+        Modifier.pointerInput(cutPlan, lengthMs, onRestoreCutAt) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val slop = viewConfiguration.touchSlop
+                var moved = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if ((change.position - down.position).getDistance() > slop) {
+                        moved = true
+                    }
+                    if (!change.pressed) break
+                }
+                if (!moved && size.width > 0) {
+                    val fraction = (down.position.x / size.width).coerceIn(0f, 1f)
+                    val tappedMs = (fraction * lengthMs).toLong()
+                    if (cutPlan.skippedSegmentIndexAt(tappedMs) != null) {
+                        restoredTap = true
+                        onRestoreCutAt(tappedMs)
+                    }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
             .heightIn(min = MinTouchTarget)
+            .then(tapRestoreModifier)
             .semantics(mergeDescendants = true) { contentDescription = "Seek" },
         contentAlignment = Alignment.Center,
     ) {
-        if (marks.isEmpty()) {
-            Slider(
-                value = value,
-                onValueChange = actions.onSeeking,
-                onValueChangeFinished = actions.onSeekDone,
-                enabled = enabled,
-                colors = colors,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            Slider(
-                value = value,
-                onValueChange = actions.onSeeking,
-                onValueChangeFinished = actions.onSeekDone,
-                enabled = enabled,
-                colors = colors,
-                track = { state -> ChapterTrack(fraction = state.value, marks = marks, enabled = enabled) },
-                modifier = Modifier.fillMaxWidth(),
-            )
+        val onFinished: () -> Unit = {
+            if (restoredTap) {
+                restoredTap = false
+                actions.onSeekCancel()
+            } else {
+                actions.onSeekDone()
+            }
+        }
+        when {
+            cutPlan != null && enabled -> {
+                Slider(
+                    value = value,
+                    onValueChange = actions.onSeeking,
+                    onValueChangeFinished = onFinished,
+                    enabled = enabled,
+                    colors = colors,
+                    track = { state -> CutTrack(fraction = state.value, lengthMs = lengthMs, cutPlan = cutPlan, enabled = enabled) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            marks.isEmpty() -> {
+                Slider(
+                    value = value,
+                    onValueChange = actions.onSeeking,
+                    onValueChangeFinished = onFinished,
+                    enabled = enabled,
+                    colors = colors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            else -> {
+                Slider(
+                    value = value,
+                    onValueChange = actions.onSeeking,
+                    onValueChangeFinished = onFinished,
+                    enabled = enabled,
+                    colors = colors,
+                    track = { state -> ChapterTrack(fraction = state.value, marks = marks, enabled = enabled) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -1745,6 +1929,8 @@ internal fun Controls(
     playing: Boolean,
     actions: ControlActions,
     modifier: Modifier = Modifier,
+    cutPlan: CutPlan? = null,
+    onRestoreCutAt: ((Long) -> Unit)? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(28.dp),
@@ -1754,7 +1940,16 @@ internal fun Controls(
         modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 12.dp),
     ) {
         Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)) {
-            SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.fillMaxWidth(), spans)
+            SeekBar(
+                atMsProvider = atMsProvider,
+                lengthMs = lengthMs,
+                marks = marks,
+                actions = actions,
+                modifier = Modifier.fillMaxWidth(),
+                spans = spans,
+                cutPlan = cutPlan,
+                onRestoreCutAt = onRestoreCutAt,
+            )
             if (isLargeText()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1823,6 +2018,8 @@ internal fun SlimControls(
     actions: ControlActions,
     modifier: Modifier = Modifier,
     stacked: Boolean = false,
+    cutPlan: CutPlan? = null,
+    onRestoreCutAt: ((Long) -> Unit)? = null,
 ) {
     val topFade = if (stacked) 24.dp else 20.dp
     val shade = Modifier
@@ -1834,7 +2031,16 @@ internal fun SlimControls(
         Column(modifier = modifier.then(shade)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ElapsedClock(atMsProvider = atMsProvider)
-                SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.weight(1f).padding(horizontal = 8.dp), spans)
+                SeekBar(
+                    atMsProvider = atMsProvider,
+                    lengthMs = lengthMs,
+                    marks = marks,
+                    actions = actions,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    spans = spans,
+                    cutPlan = cutPlan,
+                    onRestoreCutAt = onRestoreCutAt,
+                )
                 Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = MaterialTheme.typography.bodyMedium)
             }
             Row(
@@ -1862,7 +2068,16 @@ internal fun SlimControls(
         SkipButton(forward = false, onClick = actions.onBack)
         SkipButton(forward = true, onClick = actions.onForward)
         ElapsedClock(atMsProvider = atMsProvider)
-        SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.weight(1f).padding(horizontal = 8.dp), spans)
+        SeekBar(
+            atMsProvider = atMsProvider,
+            lengthMs = lengthMs,
+            marks = marks,
+            actions = actions,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+            spans = spans,
+            cutPlan = cutPlan,
+            onRestoreCutAt = onRestoreCutAt,
+        )
         Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = MaterialTheme.typography.bodyMedium)
         SubtitlesButton(subtitles = subtitles, onClick = actions.onSubtitles)
         RoundButton(onClick = actions.onTurn, label = "Exit full screen") {

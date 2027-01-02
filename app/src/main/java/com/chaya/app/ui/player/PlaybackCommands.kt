@@ -106,6 +106,8 @@ internal object PlaybackCommands {
     const val ACTION_PLAY_TASK = "com.chaya.app.player.PLAY_TASK"
     const val ACTION_STOP_PLAYBACK = "com.chaya.app.player.STOP_PLAYBACK"
     const val ACTION_SET_SLEEP_TIMER = "com.chaya.app.player.SET_SLEEP_TIMER"
+    const val ACTION_SET_TIME_CUT = "com.chaya.app.player.SET_TIME_CUT"
+    const val ACTION_CLEAR_TIME_CUT = "com.chaya.app.player.CLEAR_TIME_CUT"
 
     const val EXTRA_TASK_ID = "task_id"
     const val EXTRA_START_AT_MS = "start_at_ms"
@@ -114,6 +116,10 @@ internal object PlaybackCommands {
     private const val EXTRA_SLEEP_AT_MS = "sleep_at_ms"
     private const val EXTRA_SLEEP_MINUTES = "sleep_minutes"
     private const val EXTRA_FAILURE_SENTENCE = "failure_sentence"
+    private const val EXTRA_CUT_STARTS = "cut_starts"
+    private const val EXTRA_CUT_ENDS = "cut_ends"
+    private const val EXTRA_CUT_TARGET_MS = "cut_target_ms"
+    private const val EXTRA_CUT_SEEK_TO_START = "cut_seek_to_start"
 
     private const val SLEEP_KIND_OFF = "off"
     private const val SLEEP_KIND_AT = "at"
@@ -122,15 +128,55 @@ internal object PlaybackCommands {
     val PLAY_TASK = SessionCommand(ACTION_PLAY_TASK, Bundle.EMPTY)
     val STOP_PLAYBACK = SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY)
     val SET_SLEEP_TIMER = SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY)
+    val SET_TIME_CUT = SessionCommand(ACTION_SET_TIME_CUT, Bundle.EMPTY)
+    val CLEAR_TIME_CUT = SessionCommand(ACTION_CLEAR_TIME_CUT, Bundle.EMPTY)
 
     fun playTaskArgs(taskId: Long, startAtMs: Long?): Bundle = Bundle().apply {
         putLong(EXTRA_TASK_ID, taskId)
         if (startAtMs != null) putLong(EXTRA_START_AT_MS, startAtMs)
     }
 
-    fun sessionExtras(timer: SleepTimer, failureSentence: String? = null): Bundle =
+    fun timeCutArgs(schedule: TimeCutSchedule, seekToStart: Boolean = false): Bundle = Bundle().apply {
+        putTimeCut(schedule)
+        putBoolean(EXTRA_CUT_SEEK_TO_START, seekToStart)
+    }
+
+    fun timeCutSeekToStart(bundle: Bundle?): Boolean =
+        bundle?.getBoolean(EXTRA_CUT_SEEK_TO_START, false) ?: false
+
+    fun timeCutFromBundle(bundle: Bundle?): TimeCutSchedule? {
+        if (bundle == null) return null
+        val starts = bundle.getLongArray(EXTRA_CUT_STARTS) ?: return null
+        val ends = bundle.getLongArray(EXTRA_CUT_ENDS) ?: return null
+        if (starts.isEmpty() || starts.size != ends.size) return null
+        val windows = buildList(starts.size) {
+            for (i in starts.indices) {
+                val s = starts[i]
+                val e = ends[i]
+                if (s >= 0L && e > s) add(CutWindow(s, e))
+            }
+        }
+        if (windows.isEmpty()) return null
+        val targetMs = bundle.getLong(EXTRA_CUT_TARGET_MS, windows.sumOf { it.durationMs }).coerceAtLeast(0L)
+        return TimeCutSchedule(windows = windows, targetDurationMs = targetMs)
+    }
+
+    private fun Bundle.putTimeCut(schedule: TimeCutSchedule) {
+        val starts = LongArray(schedule.windows.size) { schedule.windows[it].startMs }
+        val ends = LongArray(schedule.windows.size) { schedule.windows[it].endMs }
+        putLongArray(EXTRA_CUT_STARTS, starts)
+        putLongArray(EXTRA_CUT_ENDS, ends)
+        putLong(EXTRA_CUT_TARGET_MS, schedule.targetDurationMs)
+    }
+
+    fun sessionExtras(
+        timer: SleepTimer,
+        failureSentence: String? = null,
+        timeCut: TimeCutSchedule? = null,
+    ): Bundle =
         sleepTimerBundle(timer).apply {
             if (failureSentence != null) putString(EXTRA_FAILURE_SENTENCE, failureSentence)
+            if (timeCut != null) putTimeCut(timeCut)
         }
 
     fun failureSentenceFromBundle(bundle: Bundle?): String? =

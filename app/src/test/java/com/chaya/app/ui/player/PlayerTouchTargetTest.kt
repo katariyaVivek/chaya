@@ -172,4 +172,43 @@ class PlayerTouchTargetTest {
             assertTrue("Buttons $idx and ${idx + 1} overlap: $a vs $b", a.right <= b.left + 0.5.dp)
         }
     }
+
+    @Test
+    fun `CutButton measures at least 48dp`() {
+        composeRule.setContent {
+            ChayaTheme(darkTheme = true) {
+                Box(modifier = Modifier.width(360.dp)) {
+                    CutButton(activePlan = null, onClick = {})
+                }
+            }
+        }
+        composeRule.onNodeWithText("I have…")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun `FullScreenTopBar I have button measures at least 48dp`() {
+        composeRule.setContent {
+            ChayaTheme(darkTheme = true) {
+                FullScreenTopBar(
+                    title = "Sample Talk",
+                    chapterTitle = { "Intro" },
+                    canShare = true,
+                    hasSubtitles = true,
+                    hasActiveCut = true,
+                    onCut = {},
+                    onClose = {},
+                    onChapters = {},
+                    onShare = {},
+                    onSettings = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("I have…")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
 }
