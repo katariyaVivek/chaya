@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertIsDisplayed
@@ -14,7 +15,11 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import coil3.ImageLoader
+import coil3.request.ErrorResult
+import coil3.request.NullRequestDataException
 import com.chaya.app.download.QualityCap
+import com.chaya.app.filesearch.LocalSearchThumbnailImageLoader
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformException
 import com.chaya.app.platform.PlatformMatcher
@@ -22,11 +27,13 @@ import com.chaya.app.platform.PlaylistState
 import com.chaya.app.platform.PlaylistVideo
 import com.chaya.app.ui.theme.ChayaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -209,5 +216,61 @@ class PlaylistSheetTest {
             }
             assertTrue(outFile.length() > 0L)
         }
+    }
+
+    @Test
+    fun `PlaylistVideoRow routes HTTPS thumbnails through LocalSearchThumbnailImageLoader and ignores HTTP`() {
+        val app = RuntimeEnvironment.getApplication()
+        val seenModels = mutableListOf<Any?>()
+        val spyLoader = ImageLoader.Builder(app)
+            .components {
+                add(
+                    coil3.intercept.Interceptor { chain ->
+                        seenModels += chain.request.data
+                        ErrorResult(null, chain.request, NullRequestDataException())
+                    },
+                )
+            }
+            .build()
+
+        val videos = listOf(
+            PlaylistVideo(
+                id = "v1",
+                title = "Secure Thumb Video",
+                durationSeconds = 120L,
+                thumbnailUrl = "https://cdn.example/poster.jpg",
+            ),
+            PlaylistVideo(
+                id = "v2",
+                title = "Cleartext Thumb Video",
+                durationSeconds = 180L,
+                thumbnailUrl = "http://cdn.example/insecure.jpg",
+            ),
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalSearchThumbnailImageLoader provides spyLoader) {
+                ChayaTheme(darkTheme = false) {
+                    PlaylistSheetContent(
+                        state = PlaylistState.Ready(
+                            match = playlistMatch,
+                            title = "Thumbnail Hardening",
+                            videos = videos,
+                        ),
+                        onSave = { _, _, _ -> },
+                        onRetry = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitUntil(5_000) { "https://cdn.example/poster.jpg" in seenModels }
+        assertTrue(seenModels.contains("https://cdn.example/poster.jpg"))
+        assertFalse(
+            "Non-HTTPS thumbnail URL must not be handed to Coil",
+            seenModels.contains("http://cdn.example/insecure.jpg"),
+        )
+        composeRule.onNodeWithText("Secure Thumb Video").assertIsDisplayed()
+        composeRule.onNodeWithText("Cleartext Thumb Video").assertIsDisplayed()
     }
 }

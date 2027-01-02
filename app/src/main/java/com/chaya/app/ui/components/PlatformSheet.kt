@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,6 +70,8 @@ import coil3.compose.AsyncImage
 import com.chaya.app.detection.MediaNamer
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.QualityCap
+import com.chaya.app.filesearch.LocalSearchThumbnailImageLoader
+import com.chaya.app.filesearch.SearchThumbnailLoader
 import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
@@ -1232,6 +1235,11 @@ private fun PlaylistVideoRow(
     selected: Boolean,
     onToggle: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val imageLoader = LocalSearchThumbnailImageLoader.current ?: remember(context.applicationContext) {
+        SearchThumbnailLoader.forContext(context)
+    }
+    val thumbnailUrl = video.thumbnailUrl?.takeIf { it.startsWith("https://") }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1259,10 +1267,11 @@ private fun PlaylistVideoRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
-            if (!video.thumbnailUrl.isNullOrBlank()) {
+            if (thumbnailUrl != null) {
                 AsyncImage(
-                    model = video.thumbnailUrl,
+                    model = thumbnailUrl,
                     contentDescription = null,
+                    imageLoader = imageLoader,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
                 )
