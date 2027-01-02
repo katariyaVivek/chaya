@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chaya for Windows — Window Frame Options</title>
+<link rel="stylesheet" href="../../tokens.css">
+<link rel="stylesheet" href="../../fonts.css">
+<link rel="stylesheet" href="../../components.css">
+<link rel="stylesheet" href="options.css">
+<script type="module" src="options.js"></script>
+</head>
+<body>
+<!-- Real icon sprite from desktop/app/ui/index.html -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/></symbol>
+  <symbol id="i-page" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5z" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="16.5" cy="16" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 4.5V8h-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-zip" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 9.5h2M13 12h2M13 14.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4.5 11L12 4.5l7.5 6.5M6.5 9.5v9h4v-5h3v5h4v-9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m0 0l6-6m-6 6l6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24"><path d="M5 12h14m0 0l-6-6m6 6l-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5l7 2.6v5.4c0 4.3-2.9 7.8-7 9-4.1-1.2-7-4.7-7-9V6.1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-library" viewBox="0 0 24 24"><path d="M5 5h3.5v14H5zM10.5 5H14v14h-3.5zM16.5 6.2l3.3.9-3 12.2-3.3-.9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+</svg>
+
+<header class="explorer-bar">
+  <div class="explorer-bar__inner">
+    <div class="explorer-brand">
+      <span id="explorer-mark"></span>
+      <span class="wordmark" style="font-size:1.125rem">Chaya</span>
+      <span class="explorer-brand__sub">Window Frame Options · Design Only</span>
+    </div>
+    <div class="explorer-controls">
+      <div class="ctrl-group" role="group" aria-label="Option">
+        <button type="button" data-option="a" aria-pressed="true">A · Single Horizon</button>
+        <button type="button" data-option="b" aria-pressed="false">B · One Ribbon</button>
+        <button type="button" data-option="c" aria-pressed="false">C · Quiet Stage</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="Theme">
+        <button type="button" data-theme="day" aria-pressed="true">Day</button>
+        <button type="button" data-theme="night" aria-pressed="false">Night</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="Window size">
+        <button type="button" data-size="1920" aria-pressed="true">1920×1080</button>
+        <button type="button" data-size="1100" aria-pressed="false">1100×700</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="Motion">
+        <button type="button" data-motion="full" aria-pressed="true">Full motion</button>
+        <button type="button" data-motion="reduce" aria-pressed="false">Reduced</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="Text size">
+        <button type="button" data-text="100" aria-pressed="true">100%</button>
+        <button type="button" data-text="200" aria-pressed="false">200%</button>
+      </div>
+    </div>
+  </div>
+  <div class="sub-bar">
+    <div class="sub-bar__inner">
+      <div class="sub-bar__left">
+        <span class="sub-bar__label">Screen</span>
+        <div class="ctrl-group" role="group" aria-label="Screen">
+          <button type="button" data-screen="home" aria-pressed="false">Home</button>
+          <button type="button" data-screen="browsing" aria-pressed="true">Browsing (4 tabs)</button>
+          <button type="button" data-screen="panel" aria-pressed="false">Panel open</button>
+          <button type="button" data-screen="library" aria-pressed="false">Library</button>
+          <button type="button" data-screen="motion" aria-pressed="false">Home ↔ Browse motion</button>
+        </div>
+      </div>
+      <div class="sub-bar__right" id="panel-subpicker" hidden>
+        <span class="sub-bar__label">Right panel</span>
+        <div class="ctrl-group" role="group" aria-label="Right panel">
+          <button type="button" data-panel-pick="media" aria-pressed="true">Found on this page</button>
+          <button type="button" data-panel-pick="live" aria-pressed="false">Live clip</button>
+          <button type="button" data-panel-pick="shield" aria-pressed="false">Ad blocker</button>
+          <button type="button" data-panel-pick="settings" aria-pressed="false">Settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="stage-wrap">
+  <div class="stage-meta">
+    <div>
+      <div class="stage-meta__title">
+        <h1 class="stage-meta__name" id="meta-name">Option A · Single Horizon</h1>
+        <span class="stage-meta__tag" id="meta-tag">1 PR · Evolutionary</span>
+      </div>
+      <p class="stage-meta__feel" id="meta-feel"></p>
+    </div>
+    <span class="stage-meta__hint">Click tabs, Home/Browse/Library, right panels, or press Ctrl+L inside the preview</span>
+  </div>
+
+  <div class="motion-hud" id="motion-hud" hidden>
+    <div class="motion-hud__controls">
+      <button class="pill pill--primary glass pressable" type="button" id="motion-toggle-btn">Toggle Home ↔ Browse</button>
+      <button class="pill glass pressable" type="button" id="motion-loop-btn" aria-pressed="false">Auto-loop</button>
+      <span class="text-sm muted" id="motion-phase-label"></span>
+    </div>
+    <span class="motion-hud__stats" id="motion-stats"></span>
+  </div>
+
+  <div class="stage-scaler" id="stage-scaler">
+    <div class="stage-viewport" id="stage-viewport" data-size="1920" data-text="100"></div>
+  </div>
+</main>
+
+<section class="explorer-notes" aria-label="Design analysis and comparison">
+  <article class="note-card glass">
+    <h2>What makes Chaya's window stiff today</h2>
+    <ol class="note-list">
+      <li><strong>Four bolted blocks on a 2×2 grid:</strong> <code>.side</code> sits inside an 8px-margined rounded glass card (<code>border-radius: 20px</code>) while <code>.top</code> (40px), <code>.urlbar</code> (56px), and <code>.page-frame</code> stack beside it as three separate layers that share no continuous surface.</li>
+      <li><strong>96px stacked top chrome while browsing:</strong> <code>.top</code> (tabs + settings + captions) and <code>.urlbar</code> (nav + address + page tools) form two full horizontal bars separated by padding, then abruptly meet a hard 1px <code>.page-frame</code> hairline.</li>
+      <li><strong>Hard binary rail snap:</strong> <code>.side</code> locks to 232px on Home/Library and 64px (<code>body.railed</code>) over a page by clipping full-width children, with no way to resize, peek, or pin it open.</li>
+      <li><strong>Abrupt Home ↔ Browse jump:</strong> Entering Browse hides Home's hero/shelf, shrinks <code>.urlbar__field</code> from 48px to 40px, spawns <code>.tabstrip</code> and <code>.page-nav</code>, and collapses the sidebar while WebView2 waits a frame to appear.</li>
+      <li><strong>Fixed 360px opaque right wall:</strong> <code>.sheet</code> is a rigid <code>position: fixed</code> <code>--bg</code> slab glued to the right edge that shoves WebView2 sideways via rAF <code>glideAt()</code> steps, visually detached from the bar control that opened it.</li>
+    </ol>
+  </article>
+
+  <div class="compare-grid">
+    <article class="opt-spec glass" data-spec="a">
+      <div>
+        <h3>Option A · Single Horizon</h3>
+        <p class="muted text-sm" style="margin:4px 0 0">Continuous warm-glass L-frame with draggable sidebar and sheet seams.</p>
+      </div>
+      <dl>
+        <dt>What gets better</dt>
+        <dd>Eliminates the floating-card gap around <code>.side</code> so the sidebar and top bar read as one continuous frame; active tab fuses seamlessly into the address bar; users can drag-resize or pin the sidebar (56–300px) and resize right panels (300–500px).</dd>
+        <dt>What gets worse</dt>
+        <dd>Still keeps two stacked top rows while browsing (84px total) plus a left column (56px rail unless pinned), so vertical and horizontal chrome overhead only shrinks modestly.</dd>
+        <dt>README decisions overturned</dt>
+        <dd>Softens "One grid" fixed 232px/64px sidebar widths and fixed 360px sheet width; merges the active tab pill into the address bar instead of floating a raised pill in <code>.top</code>.</dd>
+        <dt>WebView2 &amp; motion budget</dt>
+        <dd>Zero overlays: WebView2 is a plain rectangle inset against the L-frame hairlines. Moves on Home ↔ Browse (220ms, ~13 rAF steps unless pinned), panel open/close (220ms), and live seam drag (rAF throttled). 0ms under reduced motion.</dd>
+        <dt>Files touched &amp; size</dt>
+        <dd><code>desktop/app/ui/app.css</code>, <code>shell.js</code>, <code>main.js</code>, <code>index.html</code> · <strong>1 PR</strong>.</dd>
+      </dl>
+    </article>
+
+    <article class="opt-spec glass" data-spec="b">
+      <div>
+        <h3>Option B · One Ribbon</h3>
+        <p class="muted text-sm" style="margin:4px 0 0">One persistent 48px top ribbon that reshapes for Home, Browsing, and Library.</p>
+      </div>
+      <dl>
+        <dt>What gets better</dt>
+        <dd>Cuts browsing top chrome in half (96px → 48px) and removes the 64px left rail completely; Home ↔ Browse has <strong>zero WebView2 reflows</strong>; Library's Sources sit inside the Library workspace instead of reserving a global sidebar; <code>Ctrl+L</code> expands the address pill smoothly in-place.</dd>
+        <dt>What gets worse</dt>
+        <dd>With 6+ tabs at 1100×700 or 200% text scale, tabs and the address pill share one horizontal row and compress more tightly than a dedicated two-row header.</dd>
+        <dt>README decisions overturned</dt>
+        <dd>Overturns "the tabs are the title bar" + separate 56px bar row, and replaces the persistent left sidebar with a top place switcher and contextual Library Sources column.</dd>
+        <dt>WebView2 &amp; motion budget</dt>
+        <dd>Zero overlays: WebView2 mounts once at <code>(0, 48, W, H-48)</code>. Home ↔ Browse, tab switching, and <code>Ctrl+L</code> expansion trigger <strong>0 WebView2 moves</strong>. Only panel open/close glides WebView2 (220ms, ~13 rAF steps; 0ms in reduced motion).</dd>
+        <dt>Files touched &amp; size</dt>
+        <dd><code>desktop/app/ui/index.html</code>, <code>app.css</code>, <code>shell.js</code>, <code>main.js</code>, <code>panels.js</code>, <code>desktop/design/README.md</code> · <strong>2 PRs</strong> (1: ribbon shell &amp; Library sources, 2: browsing ribbon &amp; tests).</dd>
+      </dl>
+    </article>
+
+    <article class="opt-spec glass" data-spec="c">
+      <div>
+        <h3>Option C · Quiet Stage</h3>
+        <p class="muted text-sm" style="margin:4px 0 0">40px whisper bar where the active tab is the address bar, plus a bottom Place Dock on Home/Library.</p>
+      </div>
+      <dl>
+        <dt>What gets better</dt>
+        <dd>Gives 96.3% of a 1920×1080 window to the page while browsing (40px total chrome, zero left rail); feels unmistakably calm and cinematic; zero WebView2 reflows on Home ↔ Browse; Home and Library feel open and gallery-like above the floating Place Dock.</dd>
+        <dt>What gets worse</dt>
+        <dd>Discoverability is steeper—switching between Home, Browse, and Library uses the bottom dock on Home/Library and the top-left mark/Library icon while browsing; combining the active tab and address bar compresses other tabs faster at 1100×700 or 200% text.</dd>
+        <dt>README decisions overturned</dt>
+        <dd>Overturns the left sidebar, the separate 56px address bar, and "One Home, the sidebar's" (places move to the bottom Place Dock on HTML views and top-left mark while browsing).</dd>
+        <dt>WebView2 &amp; motion budget</dt>
+        <dd>Zero overlays over WebView2: the bottom Place Dock exists <em>only</em> on Home and Library (pure HTML) and glides out as WebView2 mounts once at <code>(0, 40, W, H-40)</code>. 0 moves on Home ↔ Browse or address edit; 220ms glide only on panel open/close.</dd>
+        <dt>Files touched &amp; size</dt>
+        <dd><code>desktop/app/ui/index.html</code>, <code>app.css</code>, <code>shell.js</code>, <code>main.js</code>, <code>panels.js</code>, <code>shortcuts.js</code>, <code>desktop/design/README.md</code> · <strong>2–3 PRs</strong>.</dd>
+      </dl>
+    </article>
+  </div>
+
+  <article class="rec-box glass">
+    <h3>Recommendation: Option B · One Ribbon</h3>
+    <p style="margin:0"><strong>Option B</strong> fixes the root cause of Chaya's stiffness—the 96px stacked header plus the forced 232px/64px left rail—without sacrificing keyboard clarity, tab readability, or single-click place switching. Because the ribbon stays a constant 48px across Home, Browse, and Library, switching from Home to a page causes <strong>zero WebView2 reflows</strong>, and the Library's Sources move into the Library where they belong. If you want the smallest, lowest-risk change in a single PR first, pick <strong>Option A</strong>; if you want maximum page immersion and like the merged active-tab/address bar, pick <strong>Option C</strong> (or borrow Option C's merged active-tab/address pill inside Option B).</p>
+  </article>
+</section>
+</body>
+</html>
