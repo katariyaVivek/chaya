@@ -705,7 +705,7 @@ def _valid_local_steps():
             'tabs left': 1,
             'strip shown': True,
         },
-        {'step': 'closed', 'strip_hidden': True, 'browse_offered': True},
+        {'step': 'closed', 'no_active_tab': True, 'browse_offered': True},
         {'step': 'downloads-narrowed', 'chips': ['Videos'], 'chosen': 'Videos', 'shown': 1, 'of': 2},
         {'step': 'downloads-found', 'words': 'A', 'shown': 2, 'of': 2},
         {'step': 'downloads-grid', 'tiles': ['A walk in the park'], 'pictures_shown': 2, 'posters': 2},
@@ -865,10 +865,10 @@ def test_exit_code_returns_zero_when_all_local_invariants_pass_and_live_network_
     {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 1, 'tabs left': 0, 'strip shown': True},
     {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 2, 'tabs left': 1, 'strip shown': None},
     # closed
-    {'step': 'closed', 'strip_hidden': False, 'browse_offered': True},
-    {'step': 'closed', 'strip_hidden': None, 'browse_offered': True},
-    {'step': 'closed', 'strip_hidden': True, 'browse_offered': False},
-    {'step': 'closed', 'strip_hidden': True, 'browse_offered': None},
+    {'step': 'closed', 'no_active_tab': False, 'browse_offered': True},
+    {'step': 'closed', 'no_active_tab': None, 'browse_offered': True},
+    {'step': 'closed', 'no_active_tab': True, 'browse_offered': False},
+    {'step': 'closed', 'no_active_tab': True, 'browse_offered': None},
     # downloads-narrowed
     {'step': 'downloads-narrowed', 'shown': 0, 'of': 2},
     {'step': 'downloads-narrowed', 'shown': None, 'of': 2},

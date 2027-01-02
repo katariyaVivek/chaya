@@ -106,12 +106,12 @@ test('Settings, the ad blocker and what the page holds open as the one side shee
   assert.match(sheet, /var\(--sheet-width\)/);
 });
 
-test('over a page the sheet starts under the bar, where the page does, so the hairline runs on along its top', () => {
-  assert.match(rule('body.browsing:not(.showing-downloads)') ?? '', /--sheet-top:\s*calc\(var\(--titlebar-height\) \+ var\(--bar-row\)\)/);
-  assert.match(css, /--bar-row:\s*calc\(var\(--control-height\) \+ var\(--space-1\) \* 2\)/);
+test('every sheet starts directly under the single 48px top row, where the page does', () => {
+  assert.match(css, /--titlebar-height:\s*max\(var\(--space-6\),\s*var\(--control-height\)\)/);
+  assert.match(css, /--sheet-top:\s*var\(--titlebar-height\)/);
   const page = rule('body.browsing:not(.showing-downloads) .main') ?? '';
-  assert.match(page, /gap:\s*var\(--space-1\)/);
-  assert.match(page, /padding:\s*var\(--space-1\)/);
+  assert.match(page, /gap:\s*0/);
+  assert.match(page, /padding:\s*0/);
 });
 
 test('Home\'s address runs the column\'s width, as the picture under it does, and its key hint is not shown over a page', () => {
@@ -177,7 +177,7 @@ test('the tab strip is a semantic navigation list, not nested ARIA tabs', () => 
   assert.match(tabListRule, /margin:\s*0/);
   assert.match(tabListRule, /padding:\s*0/);
 
-  assert.match(rule('.tab--active') ?? '', /background:\s*var\(--surface\)/);
+  assert.match(rule('.tab--active') ?? '', /background:\s*var\(--bg\)/);
   assert.equal(rule('.tab[aria-selected="true"]'), null);
 });
 
@@ -1032,7 +1032,7 @@ test('subtitle swatches, off-state ad-blocker shield, and unchecked Make subtitl
   }
 });
 
-test('railed sidebar place labels stay in the accessibility tree and #place-library badge adds screen-reader context', () => {
+test('compact browsing place labels stay in the accessibility tree and place badges add screen-reader context', () => {
   const main = read('main.js');
   const rules = [];
   for (const [, selectors, body] of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
@@ -1042,11 +1042,11 @@ test('railed sidebar place labels stay in the accessibility tree and #place-libr
     });
   }
 
-  // 1. body.railed .side__place > span:not(.side__badge) never hides via visibility: hidden or display: none,
-  //    and uses visually-hidden clipping instead.
-  const railedLabelRules = rules.filter((r) => r.selectors.includes('body.railed .side__place > span:not(.side__badge)'));
-  assert.ok(railedLabelRules.length > 0, 'expected a rule for body.railed .side__place > span:not(.side__badge)');
-  const combinedLabelBody = railedLabelRules.map((r) => r.body).join('\n');
+  // 1. Compact browsing place labels never hide via visibility: hidden or display: none,
+  //    and use visually-hidden clipping instead.
+  const compactLabelRules = rules.filter((r) => r.selectors.includes('body.browsing:not(.showing-downloads) .place__label'));
+  assert.ok(compactLabelRules.length > 0, 'expected a rule for body.browsing:not(.showing-downloads) .place__label');
+  const combinedLabelBody = compactLabelRules.map((r) => r.body).join('\n');
   assert.doesNotMatch(combinedLabelBody, /visibility\s*:\s*hidden/);
   assert.doesNotMatch(combinedLabelBody, /display\s*:\s*none/);
   for (const decl of [
@@ -1057,17 +1057,10 @@ test('railed sidebar place labels stay in the accessibility tree and #place-libr
     /clip-path\s*:\s*inset\(50%\)/,
     /white-space\s*:\s*nowrap/,
   ]) {
-    assert.match(combinedLabelBody, decl, `body.railed .side__place > span:not(.side__badge) must declare ${decl}`);
+    assert.match(combinedLabelBody, decl, `body.browsing:not(.showing-downloads) .place__label must declare ${decl}`);
   }
 
-  // 2. .side__name, .side__sources, and .side__library continue hiding cleanly under body.railed.
-  for (const selector of ['body.railed .side__name', 'body.railed .side__sources', 'body.railed .side__library']) {
-    const matched = rules.filter((r) => r.selectors.includes(selector)).map((r) => r.body).join('\n');
-    assert.match(matched, /opacity\s*:\s*0/, `${selector} should fade out`);
-    assert.match(matched, /visibility\s*:\s*hidden/, `${selector} should hide with visibility: hidden`);
-  }
-
-  // 3. .sr-only utility class exists and visually clips without removing from the accessibility tree.
+  // 2. .sr-only utility class exists and visually clips without removing from the accessibility tree.
   const srOnly = rule('.sr-only') ?? '';
   assert.doesNotMatch(srOnly, /visibility\s*:\s*hidden/);
   assert.doesNotMatch(srOnly, /display\s*:\s*none/);
@@ -1082,8 +1075,9 @@ test('railed sidebar place labels stay in the accessibility tree and #place-libr
     assert.match(srOnly, decl, `.sr-only must declare ${decl}`);
   }
 
-  // 4. #place-library separates "Library" from .side__badge and countRunning() appends .sr-only context.
-  assert.match(html, /id="place-library"[^>]*><svg aria-hidden="true"><use href="#i-library"\/><\/svg><span>Library<\/span> <span class="side__badge num" hidden><\/span><\/button>/);
+  // 3. #place-library and #place-browse keep inline counts beside icons and append .sr-only context.
+  assert.match(html, /id="place-library"[^>]*><svg aria-hidden="true"><use href="#i-library"\/><\/svg><span class="place__label">Library<\/span><span class="place__badge num" hidden><\/span><\/button>/);
+  assert.match(html, /id="place-browse"[^>]*><svg aria-hidden="true"><use href="#i-page"\/><\/svg><span class="place__label">Browse<\/span><span class="place__count num" id="browse-count" hidden><\/span><\/button>/);
   const countRunningBlock = main.slice(main.indexOf('function countRunning()'), main.indexOf('function showTitles()'));
   assert.match(countRunningBlock, /span\('sr-only',\s*runningBadgeSuffix\(running\)\)/);
 });
@@ -1139,12 +1133,11 @@ test('inline-icon carries role="img" and all static and dynamic decorative SVGs 
 });
 
 test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem tracks, and non-clipping vertical overflow', () => {
-  // 1. Body grid rows and titlebar/bar/sheet offsets scale with --control-height
+  // 1. Body grid rows and single-row titlebar/sheet offsets scale with --control-height
   const bodyRule = rule('body') ?? '';
   assert.match(bodyRule, /grid-template-rows:\s*minmax\(var\(--titlebar-height\),\s*auto\)\s+minmax\(0,\s*1fr\)/);
-  assert.match(css, /--titlebar-height:\s*max\(var\(--space-5\),\s*var\(--control-height\)\)/);
-  assert.match(css, /--bar-row:\s*calc\(var\(--control-height\) \+ var\(--space-1\) \* 2\)/);
-  assert.match(rule('body.browsing:not(.showing-downloads)') ?? '', /--sheet-top:\s*calc\(var\(--titlebar-height\) \+ var\(--bar-row\)\)/);
+  assert.match(css, /--titlebar-height:\s*max\(var\(--space-6\),\s*var\(--control-height\)\)/);
+  assert.match(css, /--sheet-top:\s*var\(--titlebar-height\)/);
 
   // 2. Text-bearing chrome, control, tab, and timeline containers use min-height (no fixed height)
   const rulesBySelector = new Map();
@@ -1155,11 +1148,9 @@ test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem
 
   const scalableContainers = [
     '.top',
-    '.side__brand',
-    '.side__place',
-    '.side__source',
-    '.side__badge',
-    'body.railed .side__badge',
+    '.place',
+    '.place__count, .place__badge',
+    '.library__source',
     '.hero__btn',
     '.sheet__head',
     '.select',
@@ -1172,7 +1163,7 @@ test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem
     '.tabs__tab',
     '.player__back, .player__action',
     '.player:not(.player--full) :is(.controls__text, .controls__speed)',
-    'body.browsing .urlbar__field',
+    '.tab--active .urlbar__field',
     '.page-count',
     '.notice',
     '.tab',
@@ -1211,8 +1202,8 @@ test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem
   }
 
   // 4. Text-bearing wrappers relax vertical overflow: hidden clipping
-  assert.doesNotMatch(rule('.side') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
-  assert.match(rule('.side') ?? '', /overflow-y\s*:\s*auto\b/);
+  assert.doesNotMatch(rule('.library__rail') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
+  assert.match(rule('.library__rail') ?? '', /overflow-y\s*:\s*auto\b/);
   assert.doesNotMatch(rule('.tabstrip__tabs') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
   assert.doesNotMatch(rule('.cut__lane') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
   assert.doesNotMatch(rulesBySelector.get('.cut__ruler') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);

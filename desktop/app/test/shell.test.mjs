@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placeOf, tabToBrowse, libraryTotals, stripFocus, runningBadgeSuffix } from '../ui/shell.js';
+import { placeOf, tabToBrowse, libraryTotals, stripFocus, runningBadgeSuffix, tabsBadgeSuffix } from '../ui/shell.js';
 
 test('a page open is Browse, the home is Home', () => {
   assert.equal(placeOf({ browsing: true }), 'browse');
@@ -32,17 +32,13 @@ test('the library counts saved downloads and the bytes they take, ignoring the r
   );
 });
 
-import { railed, sourcesOf, underWay } from '../ui/shell.js';
+import { sourcesOf, underWay } from '../ui/shell.js';
 
-test('the Library is its own place, over Home or over a page, and only a page makes the sidebar a rail', () => {
+test('the Library is its own place, over Home or over a page', () => {
   assert.equal(placeOf({ browsing: false, library: true }), 'library');
   assert.equal(placeOf({ browsing: true, library: true }), 'library');
   assert.equal(placeOf({ browsing: true, library: false }), 'browse');
   assert.equal(placeOf({ browsing: false, library: false }), 'home');
-  assert.equal(railed({ browsing: true, library: false }), true);
-  assert.equal(railed({ browsing: true, library: true }), false);
-  assert.equal(railed({ browsing: false, library: true }), false);
-  assert.equal(railed({ browsing: false, library: false }), false);
 });
 
 test('the sources are the sites the downloads come from, in order, counted, plus the one chosen', () => {
@@ -159,10 +155,10 @@ test('a gliding page stands where the eased step puts it, in whole pixels, and n
   assert.ok(!samePlace(null, to));
 });
 
-test('the strip of tabs shows only over a page: Home and the Library are places, not tabs', async () => {
+test('the strip of tabs shows on Home and while browsing when tabs are open, not in the Library or under a cover', async () => {
   const { stripShown } = await import('../ui/shell.js');
   assert.equal(stripShown({ tabs: 2, browsing: true }), true);
-  assert.equal(stripShown({ tabs: 2, browsing: false }), false, 'Home, the tabs open behind it');
+  assert.equal(stripShown({ tabs: 2, browsing: false }), true, 'Home keeps open tabs visible in the top row');
   assert.equal(stripShown({ tabs: 2, browsing: true, library: true }), false, 'the Library, opened over a page');
   assert.equal(stripShown({ tabs: 2, browsing: true, covered: true }), false, 'the player or viewer over the page');
   assert.equal(stripShown({ tabs: 0, browsing: true }), false);
@@ -179,10 +175,13 @@ test('a redrawn tab strip gives the keys back only while the window has them, no
   assert.equal(stripFocus(doc(true, null), strip), null);
 });
 
-test('runningBadgeSuffix adds screen-reader context for singular and plural active downloads', () => {
+test('runningBadgeSuffix and tabsBadgeSuffix add screen-reader context for singular and plural counts', () => {
   assert.equal(runningBadgeSuffix(0), '');
   assert.equal(runningBadgeSuffix(-1), '');
   assert.equal(runningBadgeSuffix(NaN), '');
   assert.equal(runningBadgeSuffix(1), ' download under way');
   assert.equal(runningBadgeSuffix(2), ' downloads under way');
+  assert.equal(tabsBadgeSuffix(0), '');
+  assert.equal(tabsBadgeSuffix(1), ' open tab');
+  assert.equal(tabsBadgeSuffix(3), ' open tabs');
 });

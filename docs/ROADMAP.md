@@ -157,6 +157,12 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   shorter) that saves the past window immediately to the Library, with a chevron beside it opening the docked *Live
   clip* side sheet for *Last 30 seconds*, *Last 2 minutes*, and *All available*. Segments are fetched oldest-first
   so fast-moving sliding windows drop as little as possible, and any already-evicted segments are skipped honestly.
+- **Single-row window frame, on Windows.** Done: replaced the sliding left sidebar and two-row browsing bar with one
+  constant 48px top row across Home, Browse, and Library (mark, *Home* / *Browse* with tab count / *Library* with
+  active downloads count, browsing history buttons, tabs where the shown tab is the editable address field, guaranteed
+  drag room, page tools, *Settings*, and Windows caption buttons). Open tabs stay visible in the top row on Home with
+  none active; Library's *Sources* and saved totals move into a contextual left column inside the Library; counts sit
+  beside their icons rather than covering them.
 
 ## Next
 

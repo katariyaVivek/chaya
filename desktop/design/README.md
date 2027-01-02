@@ -303,9 +303,8 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
 - **Motion:** eased out, never overshooting. Frames come from `frameAt()`, a pure function of time, and are drawn
   by setting attributes on the mark's elements. Nothing runs while it rests or the window is hidden; with reduced
   motion it shows each state still.
-- **Sizes:** 26 px at the top of the sidebar, beside the wordmark (alone on the rail while browsing), 16 px in the
-  Finding pill. The app icon (`desktop/app/scripts/icons.mjs`) puts
-  it on a near-black plate, with a wider gap and hairline at 32 px and below.
+- **Sizes:** 22 px at the left of the single 48 px top row, 16 px in the Finding pill. The app icon
+  (`desktop/app/scripts/icons.mjs`) puts it on a near-black plate, with a wider gap and hairline at 32 px and below.
 
 ## Decisions beyond the brief
 
@@ -321,8 +320,8 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
   around it. A webview is drawn by Windows as a plain rectangle over the window, so inside a rounded
   card it looked pasted on: its square corners over the card's round ones. Below it, the window's own
   corners (Windows rounds them) finish it, as in any browser.
-- **One side sheet, and the page steps aside for it.** Settings, the ad blocker and *Found on this page* open as
-  the same sheet: a 360px column at the window's right edge, from under the title bar (under the bar, over a page)
+- **One side sheet, and the page steps aside for it.** Settings, the ad blocker, Live clip and *Found on this page*
+  open as the same sheet: a 360px column at the window's right edge, starting directly under the single 48px top row
   to the window's foot, its name and ✕ at its head. They were a dropdown under the gear, a dropdown under the
   shield and a card beside the page, each its own width, top and height, with the ground showing in strips around
   them. The page's webview is drawn over the window, so nothing the window draws can cover it: while the sheet is
@@ -341,28 +340,29 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
   doesn't show it.
 - **A link that couldn't be looked up has no poster box.** The empty box only made sense while
   waiting for a picture.
-- **Nothing sits between the bar and the page, and the bar is one 56px row.** What a page holds is
-  named by a pill in the bar (accent-edged while new) and listed in its panel. Shown above the page, it
-  pushed the page down about 100px after the page had loaded, and the bar and its spacing took 90px. What the
-  page did ("Blocked a redirect to …", Open) is a chip at the address field's end, where Home's *Ctrl L* hint is;
-  it was a loose line under the bar that pushed the page down whenever it came.
-- **One grid.** The window's chrome lines up on a few edges instead of each control finding a place. The first
-  tab and Back start at the sidebar's edge plus 24px; the bar's last control ends 24px from
-  the window's right edge; the sheet's top is the page's, so the hairline under the bar runs on along it. The bar
-  holds the page's things only: Back, Forward and Reload, the address, what it holds, the ad blocker. Home's address
-  is the column's width, edge to edge with the picture and the shelf under it, not a narrower box centred above
-  them. The Library is the same over Home or over a page: the page's bar is Browse's, so it is not shown there.
-- **One Home, the sidebar's.** The bar's ✕ beside Downloads read as closing something else, and Home took its
-  place beside Reload; but that was a second door to the sidebar's Home, and in a browser "Home" reads as a
-  homepage. The sidebar is the one way between places: Home, Browse (the pages open) and the Library.
-- **Home is a new tab's start, and the tabs are the title bar.** Chrome-style tabs on top, 32px pills on
-  the ground, the shown one raised on the surface, in the title bar's 40px row while a page is shown. Home
-  needs no page of its own: the + goes there, and what is typed there opens beside the shown tab.
-- **Only pages are tabs.** The Library was a place in the sidebar, a tab in the strip and a layer over the page
-  at once, so "Library" could be two things and which was lit was unclear. It is a place: the sidebar lights it,
-  it lies over Home or the page and leaves either as it was, and the sidebar's Browse (or Alt+Left) returns from
-  it to the page. The strip is Browse's, so it shows only over a page: not on Home, in the Library, or over the
-  player or a picture.
+- **One 48px top row everywhere, and no sidebar.** Previously Chaya used a 232px left sidebar (narrowing to a 64px
+  rail while browsing) plus a 40px title bar and a separate 56px browser bar — two stacked rows over a page and a
+  vertical jump whenever switching between Home and Browse. All navigation now lives in one constant 48px top row:
+  Chaya's 22px mark, the three places (*Home*, *Browse* with its open tab count, *Library* with its active downloads
+  count), browsing history buttons (*Back*, *Forward*, *Reload*) while on a page, the tab strip and *New tab*,
+  guaranteed drag room (at least 48px), page tools (*Found on this page*, *Live*, *Ad blocker*), *Settings*, and
+  Windows' caption buttons. Every count sits beside its icon in flex flow, never over the icon. Because the top row
+  never changes height and there is no sidebar, switching places never reflows the WebView2 page, and the page takes
+  the full width and height directly under the 48px row.
+- **Library's Sources live inside the Library.** Removing the global sidebar freed every screen from carrying Library
+  filters. *Sources* and the saved count and byte total now sit in a contextual 220px left column inside the Library
+  itself (stacking on narrow windows), appearing only when the Library is open.
+- **While browsing, the shown tab is the address field.** Merging the address bar into the active tab eliminates the
+  separate 56px browser bar. The shown tab is wider than inactive tabs (at least 180px, expanding on focus), carries
+  the page's title as its accessible name and tooltip, selects its whole address on click or `Ctrl+L`, restores the
+  page address on `Escape`, and never loses what is typed when a page finishes loading. What the page did (*"Blocked a
+  redirect to …"*, *Open*) still appears as a chip at the field's end so nothing ever sits between the top row and the
+  page. When many tabs are open, inactive tabs shrink to their first letters and scroll horizontally while keeping the
+  active address usable and drag room intact.
+- **Open tabs stay visible on Home, with none active.** Previously the tab strip hid completely on Home and only
+  pages were tabs. Home still keeps its own large address field in the main column (edge to edge with the hero and
+  shelf), while open tabs remain visible in the top row with none shown active so a single click returns to any open
+  page. The Library remains a place over Home or Browse (hiding the tab strip and browsing tools while open).
 - **One door each in the player.** Translate is the Subtitles tab's, where its translations are chosen, not also a
   button beside Export. The button that shows subtitles on the picture is *CC*, not *Subtitles*, the tab's name.
 - **✕ waits for Undo.** A row's ✕ sits beside Show in folder; it takes the row off the list (or cancels the

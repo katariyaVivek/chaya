@@ -48,30 +48,60 @@
   <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6.5 9.5L12 15l5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
-<!-- The sidebar (Stage): Chaya, its places, and what the library holds. While a page is open it narrows to a rail, so the
-     page keeps its room; it never lies over the page, which is drawn over the window -->
-<nav class="side" id="side" aria-label="Chaya">
-  <!-- Chaya's mark, at rest: markMarkup("side-mark", { size: 26 }) in design/chaya-mark.js wrote it, and a test keeps
-       it equal. main.js brings it to life with the downloads. The row is the window's to drag, as the title bar is -->
-  <div class="side__brand" data-tauri-drag-region><svg class="mark" viewBox="0 0 64 64" width="26" height="26" role="img" aria-label="Chaya"><defs><mask id="side-mark-sun"><rect width="64" height="64" fill="#fff"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask><mask id="side-mark-twin"><rect width="64" height="64" fill="#fff"/><circle cx="24" cy="27" r="18.20" fill="#000"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask></defs><circle class="mark__twin" cx="41.00" cy="38.00" r="15" mask="url(#side-mark-twin)"/><circle class="mark__sun" cx="24" cy="27" r="16" mask="url(#side-mark-sun)"/></svg><span class="side__name wordmark" aria-hidden="true">Chaya</span></div>
-  <ul class="side__places">
-    <li><button class="side__place pressable" type="button" id="place-home" data-place="home" title="Home"><svg aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></button></li>
-    <li><button class="side__place pressable" type="button" id="place-browse" data-place="browse" title="Browse: the pages you have open" hidden><svg aria-hidden="true"><use href="#i-page"/></svg><span>Browse</span></button></li>
-    <li><button class="side__place pressable" type="button" id="place-library" data-place="library" title="Library: everything you have saved"><svg aria-hidden="true"><use href="#i-library"/></svg><span>Library</span> <span class="side__badge num" hidden></span></button></li>
-  </ul>
-  <!-- In the Library: where its downloads came from, each one choosing only those (the Library's one site filter) -->
-  <div class="side__sources" id="side-sources" hidden>
-    <p class="side__group" id="side-sources-head">Sources</p>
-    <ul class="side__places" aria-labelledby="side-sources-head"></ul>
-  </div>
-  <p class="side__library" id="side-library" hidden><span class="side__saved"></span><span class="side__bytes num"></span></p>
-</nav>
-
+<!-- The window's one top row (48px everywhere): Chaya's mark, places, browsing nav, tabs (with the shown tab holding
+     the address field while browsing), drag room, page tools, settings, and Windows' caption buttons. -->
 <header class="top" data-tauri-drag-region="deep">
+  <!-- Chaya's mark, at rest: markMarkup("top-mark", { size: 22 }) in design/chaya-mark.js wrote it, and a test keeps
+       it equal. main.js brings it to life with the downloads. -->
+  <div class="top__brand" data-tauri-drag-region><svg class="mark" viewBox="0 0 64 64" width="22" height="22" role="img" aria-label="Chaya"><defs><mask id="top-mark-sun"><rect width="64" height="64" fill="#fff"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask><mask id="top-mark-twin"><rect width="64" height="64" fill="#fff"/><circle cx="24" cy="27" r="18.20" fill="#000"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask></defs><circle class="mark__twin" cx="41.00" cy="38.00" r="15" mask="url(#top-mark-twin)"/><circle class="mark__sun" cx="24" cy="27" r="16" mask="url(#top-mark-sun)"/></svg></div>
+  <nav class="places" aria-label="Places">
+    <button class="place pressable" type="button" id="place-home" data-place="home" title="Home"><svg aria-hidden="true"><use href="#i-home"/></svg><span class="place__label">Home</span></button>
+    <button class="place pressable" type="button" id="place-browse" data-place="browse" title="Browse: the pages you have open" hidden><svg aria-hidden="true"><use href="#i-page"/></svg><span class="place__label">Browse</span><span class="place__count num" id="browse-count" hidden></span></button>
+    <button class="place pressable" type="button" id="place-library" data-place="library" title="Library: everything you have saved"><svg aria-hidden="true"><use href="#i-library"/></svg><span class="place__label">Library</span><span class="place__badge num" hidden></span></button>
+  </nav>
+  <div class="page-nav" data-browsing hidden>
+    <button class="icon-btn pressable" type="button" id="page-back" aria-label="Back" title="Back"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+    <button class="icon-btn pressable" type="button" id="page-forward" aria-label="Forward" title="Forward"><svg aria-hidden="true"><use href="#i-forward"/></svg></button>
+    <button class="icon-btn pressable" type="button" id="page-reload" aria-label="Reload" title="Reload"><svg aria-hidden="true"><use href="#i-retry"/></svg></button>
+  </div>
   <nav class="tabstrip" id="tabstrip" aria-label="Tabs" hidden>
     <ul class="tabstrip__tabs"></ul>
     <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" aria-label="New tab" title="New tab (Ctrl+T)"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
   </nav>
+  <div class="drag-spacer" data-tauri-drag-region></div>
+  <div class="page-tools" data-browsing hidden>
+    <div class="media">
+      <button class="pill glass pressable page-media" type="button" id="page-media" aria-expanded="false" aria-controls="media-panel" hidden><svg aria-hidden="true"><use href="#i-video"/></svg><span class="page-media__label"></span></button>
+    </div>
+    <div class="live-controls" id="live-controls" hidden>
+      <span class="live-badge glass"><span class="live-dot" aria-hidden="true"></span><span>Live</span></span>
+      <div class="live-split">
+        <button class="pill glass pressable live-save" type="button" id="live-save-now">Save the last 2 minutes</button>
+        <button class="icon-btn glass pressable live-chevron" type="button" id="live-sheet-toggle" aria-label="Choose clip length" title="Choose clip length" aria-expanded="false" aria-controls="live-panel"><svg aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+      </div>
+    </div>
+    <div class="shield">
+      <button class="icon-btn pressable page-shield" type="button" id="page-shield" aria-label="Ad blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg aria-hidden="true"><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
+      <div class="sheet" id="shield-panel" role="region" aria-labelledby="shield-title" data-tauri-drag-region="false" hidden>
+        <div class="sheet__head">
+          <h2 class="sheet__title" id="shield-title">Ad blocker</h2>
+          <button class="icon-btn pressable" type="button" id="shield-close" aria-label="Close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+        </div>
+        <p class="shield__status" id="shield-status" role="status"></p>
+        <p class="settings__label" id="shield-site-label">On this site</p>
+        <div class="seg" role="group" aria-labelledby="shield-site-label" id="shield-site">
+          <button type="button" data-site-ads="block">Block ads</button>
+          <button type="button" data-site-ads="show">Show ads</button>
+        </div>
+        <p class="settings__label" id="shield-all-label">Everywhere</p>
+        <div class="seg" role="group" aria-labelledby="shield-all-label">
+          <button type="button" data-all-ads="block">Block ads</button>
+          <button type="button" data-all-ads="show">Show ads</button>
+        </div>
+        <p class="settings__credit" id="shield-lists"></p>
+      </div>
+    </div>
+  </div>
   <div class="settings">
     <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settings-panel">
       <svg aria-hidden="true"><use href="#i-settings"/></svg>
@@ -213,55 +243,18 @@
 </header>
 
 <main class="main">
+  <!-- On Home: the large address field. While browsing, main.js mounts this form inside the shown tab in header.top. -->
   <form class="urlbar" id="address-form" autocomplete="off">
-    <div class="page-nav" data-browsing hidden>
-      <button class="icon-btn pressable" type="button" id="page-back" aria-label="Back" title="Back"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
-      <button class="icon-btn pressable" type="button" id="page-forward" aria-label="Forward" title="Forward"><svg aria-hidden="true"><use href="#i-forward"/></svg></button>
-      <button class="icon-btn pressable" type="button" id="page-reload" aria-label="Reload" title="Reload"><svg aria-hidden="true"><use href="#i-retry"/></svg></button>
-    </div>
     <div class="urlbar__field glass">
       <svg class="urlbar__icon" aria-hidden="true"><use href="#i-link"/></svg>
       <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
       <!-- Offered while the field holds words, not a link (files.js) -->
       <button class="chip pressable urlbar__files" type="button" id="find-files" aria-describedby="find-files-hint" hidden>Find files</button>
       <span class="kbd" id="address-hint">Ctrl L</span>
-      <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
+      <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the top row stays one row, and nothing sits
            between it and the page -->
       <span class="notice" id="page-notice" role="status" hidden><span class="notice__text"></span><button class="notice__action" type="button" hidden></button></span>
       <span class="sr-only" id="find-files-hint"></span>
-    </div>
-    <div class="page-nav" data-browsing hidden>
-      <div class="live-controls" id="live-controls" hidden>
-        <span class="live-badge glass"><span class="live-dot" aria-hidden="true"></span><span>Live</span></span>
-        <div class="live-split">
-          <button class="pill glass pressable live-save" type="button" id="live-save-now">Save the last 2 minutes</button>
-          <button class="icon-btn glass pressable live-chevron" type="button" id="live-sheet-toggle" aria-label="Choose clip length" title="Choose clip length" aria-expanded="false" aria-controls="live-panel"><svg aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
-        </div>
-      </div>
-      <div class="media">
-        <button class="pill glass pressable page-media" type="button" id="page-media" aria-expanded="false" aria-controls="media-panel" hidden><svg aria-hidden="true"><use href="#i-video"/></svg><span class="page-media__label"></span></button>
-      </div>
-      <div class="shield">
-        <button class="icon-btn pressable page-shield" type="button" id="page-shield" aria-label="Ad blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg aria-hidden="true"><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
-        <div class="sheet" id="shield-panel" role="region" aria-labelledby="shield-title" hidden>
-          <div class="sheet__head">
-            <h2 class="sheet__title" id="shield-title">Ad blocker</h2>
-            <button class="icon-btn pressable" type="button" id="shield-close" aria-label="Close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
-          </div>
-          <p class="shield__status" id="shield-status" role="status"></p>
-          <p class="settings__label" id="shield-site-label">On this site</p>
-          <div class="seg" role="group" aria-labelledby="shield-site-label" id="shield-site">
-            <button type="button" data-site-ads="block">Block ads</button>
-            <button type="button" data-site-ads="show">Show ads</button>
-          </div>
-          <p class="settings__label" id="shield-all-label">Everywhere</p>
-          <div class="seg" role="group" aria-labelledby="shield-all-label">
-            <button type="button" data-all-ads="block">Block ads</button>
-            <button type="button" data-all-ads="show">Show ads</button>
-          </div>
-          <p class="settings__credit" id="shield-lists"></p>
-        </div>
-      </div>
     </div>
   </form>
 
@@ -340,45 +333,55 @@
   </div>
 
   <section class="downloads" aria-labelledby="downloads-title">
-    <div class="downloads__head">
-      <div class="downloads__titles">
-        <!-- "Library" in the Library; on Home, where only what is under way is listed, "Under way" -->
-        <h1 class="title" id="downloads-title">Library</h1>
-        <p class="downloads__sub" id="downloads-sub"></p>
+    <!-- In the Library: its contextual left column with Sources and saved totals (previously in the sidebar) -->
+    <aside class="library__rail" id="library-rail" aria-label="Library filters" hidden>
+      <div class="library__sources" id="library-sources" hidden>
+        <p class="library__group" id="library-sources-head">Sources</p>
+        <ul class="library__source-list" aria-labelledby="library-sources-head"></ul>
       </div>
-      <div class="seg downloads__view" role="group" aria-label="Show downloads as" id="downloads-view" hidden>
-        <button type="button" data-view="list" aria-pressed="true">List</button>
-        <button type="button" data-view="grid" aria-pressed="false">Grid</button>
+      <p class="library__totals" id="library-totals" hidden><span class="library__saved"></span><span class="library__bytes num"></span></p>
+    </aside>
+    <div class="library__content">
+      <div class="downloads__head">
+        <div class="downloads__titles">
+          <!-- "Library" in the Library; on Home, where only what is under way is listed, "Under way" -->
+          <h1 class="title" id="downloads-title">Library</h1>
+          <p class="downloads__sub" id="downloads-sub"></p>
+        </div>
+        <div class="seg downloads__view" role="group" aria-label="Show downloads as" id="downloads-view" hidden>
+          <button type="button" data-view="list" aria-pressed="true">List</button>
+          <button type="button" data-view="grid" aria-pressed="false">Grid</button>
+        </div>
+        <label class="find" id="downloads-find-field" hidden>
+          <svg aria-hidden="true"><use href="#i-search"/></svg>
+          <input class="find__input" id="downloads-find" type="search" spellcheck="false" placeholder="Find in names and subtitles" aria-label="Find in names and subtitles (Ctrl+F)" title="Ctrl+F">
+        </label>
+        <!-- Your own videos (own.js): picked here, or dropped anywhere on the window -->
+        <button class="pill glass pressable downloads__add" type="button" id="downloads-add" title="Add videos and sounds from this PC. They stay where they are."><svg aria-hidden="true"><use href="#i-plus"/></svg>Add from this PC</button>
       </div>
-      <label class="find" id="downloads-find-field" hidden>
-        <svg aria-hidden="true"><use href="#i-search"/></svg>
-        <input class="find__input" id="downloads-find" type="search" spellcheck="false" placeholder="Find in names and subtitles" aria-label="Find in names and subtitles (Ctrl+F)" title="Ctrl+F">
-      </label>
-      <!-- Your own videos (own.js): picked here, or dropped anywhere on the window -->
-      <button class="pill glass pressable downloads__add" type="button" id="downloads-add" title="Add videos and sounds from this PC. They stay where they are."><svg aria-hidden="true"><use href="#i-plus"/></svg>Add from this PC</button>
-    </div>
-    <p class="own-note" id="own-note" role="status" hidden><span></span><button class="downloads__all" type="button">OK</button></p>
-    <div class="narrow" id="downloads-narrow" role="group" aria-label="Show only" hidden>
-      <div class="narrow__group" id="narrow-kind"></div>
-    </div>
-    <!-- What is listed is only near the words in the find box, nothing holding them as typed (find.js) -->
-    <p class="downloads__none" id="downloads-closest" role="status" hidden>No exact match. These are the closest.</p>
-    <ul class="list" id="download-list" aria-labelledby="downloads-title"></ul>
-    <!-- The grid, as the phone's library: what was saved, pictures showing themselves, a post's files on one tile -->
-    <div class="grid-wrap" id="download-grid-wrap" hidden>
-      <button class="pill glass pressable grid__running" type="button" id="grid-running" hidden></button>
-      <ul class="grid" id="download-grid" aria-labelledby="downloads-title"></ul>
-    </div>
-    <!-- The lines said in the videos that hold the words in the find box (search.js) -->
-    <section class="lines" id="downloads-lines" aria-labelledby="lines-head" hidden>
-      <h2 class="list__head" id="lines-head">Said in your videos<span class="lines__summary" aria-live="polite" aria-atomic="true"></span></h2>
-      <p class="lines__error" role="status" hidden></p>
-      <ul class="lines__list"></ul>
-    </section>
-    <p class="downloads__none" id="downloads-none" role="status" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
-    <div class="empty" id="downloads-empty">
-      <span class="empty__icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
-      <p>What you download appears here. Paste a link on Home to start, or drop a video from this PC to make subtitles for it, translate it or cut it.</p>
+      <p class="own-note" id="own-note" role="status" hidden><span></span><button class="downloads__all" type="button">OK</button></p>
+      <div class="narrow" id="downloads-narrow" role="group" aria-label="Show only" hidden>
+        <div class="narrow__group" id="narrow-kind"></div>
+      </div>
+      <!-- What is listed is only near the words in the find box, nothing holding them as typed (find.js) -->
+      <p class="downloads__none" id="downloads-closest" role="status" hidden>No exact match. These are the closest.</p>
+      <ul class="list" id="download-list" aria-labelledby="downloads-title"></ul>
+      <!-- The grid, as the phone's library: what was saved, pictures showing themselves, a post's files on one tile -->
+      <div class="grid-wrap" id="download-grid-wrap" hidden>
+        <button class="pill glass pressable grid__running" type="button" id="grid-running" hidden></button>
+        <ul class="grid" id="download-grid" aria-labelledby="downloads-title"></ul>
+      </div>
+      <!-- The lines said in the videos that hold the words in the find box (search.js) -->
+      <section class="lines" id="downloads-lines" aria-labelledby="lines-head" hidden>
+        <h2 class="list__head" id="lines-head">Said in your videos<span class="lines__summary" aria-live="polite" aria-atomic="true"></span></h2>
+        <p class="lines__error" role="status" hidden></p>
+        <ul class="lines__list"></ul>
+      </section>
+      <p class="downloads__none" id="downloads-none" role="status" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
+      <div class="empty" id="downloads-empty">
+        <span class="empty__icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
+        <p>What you download appears here. Paste a link on Home to start, or drop a video from this PC to make subtitles for it, translate it or cut it.</p>
+      </div>
     </div>
   </section>
 
