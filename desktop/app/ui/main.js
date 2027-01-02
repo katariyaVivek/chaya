@@ -4487,7 +4487,9 @@ addressField.addEventListener('click', (e) => {
 });
 address.addEventListener('mousedown', () => {
   if (!browsing || document.activeElement === address) return;
-  address.addEventListener('mouseup', (e) => {
+  // Heard wherever the button is let go: a press dragged out of the field must not wait for the next click in it
+  document.addEventListener('mouseup', (e) => {
+    if (e.target !== address) return;
     e.preventDefault();
     address.select();
   }, { once: true });

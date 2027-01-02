@@ -367,3 +367,30 @@ test('a tab gone back to shows its address, however it is gone back to', async (
     }
   }
 });
+
+test('a press in the address let go of outside it does not take the next click', async (t) => {
+  const app = await bootApp();
+  t.after(() => app.restore());
+  app.emit('tabs', { tabs: [{ id: 1, title: 'Kept', url: 'https://kept.example/a', loading: false }], active: 1 });
+  await tick();
+  const address = app.doc.getElementById('address');
+  address.blur();
+  let selected = 0;
+  address.select = () => { selected += 1; };
+
+  // A plain first click chooses the whole address
+  address.dispatchEvent(app.makeEvent('mousedown'));
+  address.focus();
+  address.dispatchEvent(app.makeEvent('mouseup'));
+  assert.ok(selected > 0, 'the first click selects the whole address');
+
+  // Dragged out of the field: what was dragged over stays chosen, and the next click only places the caret
+  address.blur();
+  address.dispatchEvent(app.makeEvent('mousedown'));
+  address.focus();
+  selected = 0;
+  app.doc.querySelector('main.main').dispatchEvent(app.makeEvent('mouseup'));
+  address.dispatchEvent(app.makeEvent('mousedown'));
+  address.dispatchEvent(app.makeEvent('mouseup'));
+  assert.equal(selected, 0, 'a click in the field already in use must not select everything again');
+});
