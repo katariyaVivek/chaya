@@ -18,6 +18,8 @@
   SHA-256, once into Gradle's home.
 
 Library versions are in `gradle/libs.versions.toml`.
+They are fetched from Google's copy of Maven Central first (`settings.gradle.kts`), because Maven Central answers CI's
+shared runners with HTTP 429 at busy times; Maven Central itself is asked for what the copy does not have yet.
 
 ## Build
 
