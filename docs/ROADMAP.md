@@ -141,6 +141,10 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   full one is offered on Windows; Parakeet Ultra replaces Parakeet v3 on the phone. Whisper's Tiny and Base (the phone)
   and Tiny, Small, Medium and Large v3 (Windows) are gone; Large v3 Turbo stays for every other language. Next: try Nano
   and Parakeet Ultra on real phones (speed, memory, battery).
+- **Time-fitted video cuts on the phone.** Done: pick an available duration in the player (*I have…*) to build an
+  on-device cut from the video's subtitles and chapters, preview kept vs. skipped segments live on the seek bar,
+  restore any dimmed gap with a tap, and jump across skipped passages through `PlaybackService` in full screen,
+  picture-in-picture, and with the screen off.
 
 ## Next
 

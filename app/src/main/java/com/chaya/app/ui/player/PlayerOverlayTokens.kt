@@ -10,6 +10,9 @@ internal object PlayerOverlayTokens {
     /** Unplayed seek track white alpha when seeking is enabled (4.84:1–5.00:1 on dark surfaces, 3.77:1 on scrim/white). */
     const val SEEK_TRACK_UNPLAYED_ALPHA: Float = 0.48f
 
+    /** Unplayed kept-segment white alpha on [CutTrack] (high-contrast bright kept track, softer than played NightInk). */
+    const val SEEK_TRACK_CUT_KEPT_UNPLAYED_ALPHA: Float = 0.65f
+
     /** Unplayed seek track white alpha while duration is unknown / disabled (3.07:1–3.21:1 on dark surfaces). */
     const val SEEK_TRACK_DISABLED_ALPHA: Float = 0.35f
 
@@ -29,6 +32,7 @@ internal object PlayerOverlayTokens {
     const val BOTTOM_BAR_SCRIM_FADE_END: Float = 0.18f
 
     val seekTrackUnplayed: Color = Color.White.copy(alpha = SEEK_TRACK_UNPLAYED_ALPHA)
+    val seekTrackCutKeptUnplayed: Color = Color.White.copy(alpha = SEEK_TRACK_CUT_KEPT_UNPLAYED_ALPHA)
     val seekTrackDisabled: Color = Color.White.copy(alpha = SEEK_TRACK_DISABLED_ALPHA)
     val gestureOverlayScrim: Color = Color.Black.copy(alpha = GESTURE_OVERLAY_SCRIM_ALPHA)
 
