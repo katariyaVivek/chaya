@@ -5,16 +5,21 @@ import android.content.Context
 import androidx.room.Room
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.DownloadEntity
+import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.downloads.finishedDetails
 import com.chaya.app.downloads.progressOf
 import com.chaya.app.library.LibraryItem
 import com.chaya.app.library.libraryItems
+import com.chaya.app.parts.LibtorrentPart
+import com.chaya.app.parts.PartFetchException
+import com.chaya.app.parts.TorrentPartProvider
 import com.chaya.app.torrent.FakeTorrents
 import com.chaya.app.torrent.LibtorrentDownloader
 import com.chaya.app.torrent.NativeLibrary
 import com.chaya.app.torrent.Sharer
 import com.chaya.app.torrent.TorrentDownloader
 import com.chaya.app.torrent.TorrentException
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,10 +79,14 @@ class DownloadManagerTorrentTest {
         database.close()
     }
 
-    private fun manager(torrents: TorrentDownloader = this.torrents, exporter: GalleryExporter = Kept): DownloadManager =
+    private fun manager(
+        torrents: TorrentDownloader = this.torrents,
+        exporter: GalleryExporter = Kept,
+        torrentPart: TorrentPartProvider? = null,
+    ): DownloadManager =
         DownloadManager(
             context, database.downloadDao(), freeBytes = { free }, networkMonitor = monitor, torrents = torrents,
-            galleryExporter = exporter,
+            galleryExporter = exporter, torrentPart = torrentPart,
         ).also {
             managers += it
             runBlocking { it.restore() }
@@ -596,6 +605,182 @@ class DownloadManagerTorrentTest {
             assertEquals(DownloadError.StorageFull, stored().single().error)
             assertFalse(libtorrent.isOnline)
         }
+    }
+
+    private inner class FakeTorrentPartProvider(
+        @Volatile var installed: Boolean = false,
+        override val downloadBytes: Long = LibtorrentPart.ARM64.jarSize,
+        override val requiredFreeBytes: Long = LibtorrentPart.ARM64.requiredFreeBytes,
+    ) : TorrentPartProvider {
+        override val label: String = LibtorrentPart.LABEL
+        val calls = AtomicInteger(0)
+        private val listeners = CopyOnWriteArrayList<(Long, Long) -> Unit>()
+
+        @Volatile
+        var entered = CompletableDeferred<Unit>()
+
+        @Volatile
+        var gate: CompletableDeferred<Unit>? = null
+
+        @Volatile
+        var failWith: Throwable? = null
+
+        fun hold() {
+            entered = CompletableDeferred()
+            gate = CompletableDeferred()
+        }
+
+        fun emitProgress(done: Long, total: Long = downloadBytes) {
+            listeners.forEach { it(done, total) }
+        }
+
+        fun release(markInstalled: Boolean = true) {
+            if (markInstalled) installed = true
+            gate?.complete(Unit)
+        }
+
+        override fun isInstalledFast(): Boolean = installed
+
+        override suspend fun ensureReady(onProgress: (Long, Long) -> Unit): File {
+            calls.incrementAndGet()
+            listeners.add(onProgress)
+            entered.complete(Unit)
+            try {
+                gate?.await()
+                failWith?.let { throw it }
+                installed = true
+                return File(temp.root, "libtorrent4j.so")
+            } finally {
+                listeners.remove(onProgress)
+            }
+        }
+    }
+
+    @Test
+    fun `missing torrent part shows progress on the row and starts the torrent automatically`() = runBlocking {
+        val part = FakeTorrentPartProvider().apply { hold() }
+        val manager = manager(torrentPart = part)
+
+        manager.startTorrent(FILM)
+        withTimeout(10_000) { part.entered.await() }
+
+        val initial = progressOf(manager.only())
+        assertEquals("Getting what torrents need, 6 MB", initial.label)
+        assertNull(initial.fraction)
+        assertTrue(torrents.runs.isEmpty())
+
+        part.emitProgress(2_610_000L, 6_210_960L)
+        until("part progress shown") { progressOf(manager.only()).fraction != null }
+        val mid = progressOf(manager.only())
+        assertEquals("Getting what torrents need · 42%", mid.label)
+        assertEquals("${formatFileSize(2_610_000L)} of ${formatFileSize(6_210_960L)}", mid.detail)
+
+        part.release()
+        until("torrent starts without tapping twice") { torrents.runs.size == 1 }
+        assertEquals("Finding people who share it", progressOf(manager.only()).label)
+    }
+
+    @Test
+    fun `try again, resume, and half-done restored torrent all fetch the missing part and continue`() = runBlocking {
+        // 1. Half-done torrent saved by an older version before the part existed on disk.
+        val beforeUpdate = manager()
+        val original = beforeUpdate.startOne()
+        original.listener.found("Film", 10_000, 0)
+        original.listener.progress(4_000, 10_000, people = 3)
+        beforeUpdate.pauseDownload(original.id)
+        beforeUpdate.drainBackgroundWork()
+
+        // 2. Updated app restores it as PAUSED, with the part missing.
+        val part = FakeTorrentPartProvider().apply {
+            failWith = PartFetchException.damaged(LibtorrentPart.LABEL)
+        }
+        val manager = manager(torrentPart = part)
+        val restored = manager.only()
+        assertEquals(DownloadState.PAUSED, restored.state)
+        assertEquals(4_000L, restored.downloadedBytes)
+
+        // Resume triggers part fetch; first attempt fails with corrupt part.
+        manager.resumeDownload(restored.id)
+        until("failed on corrupt part") { manager.only().state == DownloadState.FAILED }
+        assertTrue(manager.only().canTryAgain)
+        assertEquals(1, torrents.runs.size) // engine was not started yet
+
+        // 3. Try again succeeds, fetches the part, and continues in the same folder with preserved progress.
+        part.failWith = null
+        manager.resumeDownload(restored.id)
+        until("torrent continues in original folder") { torrents.runs.size == 2 }
+        assertEquals(original.folder, torrents.runs[1].folder)
+        assertEquals(4_000L, manager.only().downloadedBytes)
+    }
+
+    @Test
+    fun `offline and storage-full when part is missing fail immediately with clear messages and retry`() = runBlocking {
+        val part = FakeTorrentPartProvider()
+        val manager = manager(torrentPart = part)
+
+        // Offline when part is missing fails immediately instead of hanging in WAITING_FOR_NETWORK.
+        online.value = false
+        manager.startTorrent(FILM)
+        until("fails offline") { manager.downloads.value.singleOrNull()?.state == DownloadState.FAILED }
+        val offlineTask = manager.only()
+        assertTrue(offlineTask.canTryAgain)
+        val offlineErr = offlineTask.error as DownloadError.Listing
+        assertTrue(offlineErr.message.contains("6 MB"))
+        assertTrue(torrents.runs.isEmpty())
+
+        // Storage full when part is missing reports StorageFull.
+        online.value = true
+        part.failWith = IOException("write failed: ENOSPC (No space left on device)")
+        manager.resumeDownload(offlineTask.id)
+        until("fails storage full") { manager.only().error == DownloadError.StorageFull }
+        assertTrue(manager.only().canTryAgain)
+        assertTrue(torrents.runs.isEmpty())
+    }
+
+    @Test
+    fun `pausing, cancelling, or deleting while part is downloading stops only that torrent`() = runBlocking {
+        val part = FakeTorrentPartProvider().apply { hold() }
+        val manager = manager(torrentPart = part)
+
+        manager.startTorrent(FILM)
+        withTimeout(10_000) { part.entered.await() }
+        val filmId = manager.downloads.value.single { it.title == "A Film" }.id
+
+        manager.startTorrent(ALBUM)
+        until("both rows waiting on part") { manager.downloads.value.size == 2 }
+        val albumId = manager.downloads.value.single { it.title == "Trip photos" }.id
+
+        // Pause the first torrent while the part is still downloading; the second stays active.
+        manager.pauseDownload(filmId)
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == filmId }.state)
+
+        // Release the part: the paused torrent stays PAUSED, while the second torrent starts.
+        part.release()
+        until("second torrent starts") { torrents.runs.any { it.id == albumId } }
+        manager.drainBackgroundWork()
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == filmId }.state)
+        assertTrue("paused torrent must not start after wait", torrents.runs.none { it.id == filmId })
+
+        // Now test cancel & delete during a fresh part wait.
+        part.installed = false
+        part.hold()
+        manager.resumeDownload(filmId)
+        withTimeout(10_000) { part.entered.await() }
+        manager.cancelDownload(filmId)
+        part.release()
+        manager.drainBackgroundWork()
+        assertEquals(DownloadState.CANCELLED, manager.downloads.value.single { it.id == filmId }.state)
+        assertTrue(torrents.runs.none { it.id == filmId })
+
+        part.installed = false
+        part.hold()
+        manager.resumeDownload(filmId)
+        withTimeout(10_000) { part.entered.await() }
+        manager.deleteTask(filmId)
+        part.release()
+        manager.drainBackgroundWork()
+        assertTrue(manager.downloads.value.none { it.id == filmId })
+        assertTrue(torrents.runs.none { it.id == filmId })
     }
 
     private companion object {

@@ -171,6 +171,23 @@ internal fun progressOf(task: DownloadTask): CardProgress {
             CardProgress(task.progressFraction.takeIf { it > 0f }, "Finding people who share it", size)
         is DownloadStep.FromPeople ->
             transfer(task, if (step.people == 1) "From 1 person" else "From ${step.people} people")
+        is DownloadStep.GettingPart -> {
+            if (step.downloadedBytes > 0L && step.totalBytes > 0L) {
+                val fraction = (step.downloadedBytes.toFloat() / step.totalBytes).coerceIn(0f, 1f)
+                CardProgress(
+                    fraction = fraction,
+                    label = "Getting ${step.label} · ${percent(fraction)}",
+                    detail = "${formatFileSize(step.downloadedBytes)} of ${formatFileSize(step.totalBytes)}",
+                )
+            } else {
+                val mb = ((step.totalBytes + 500_000L) / 1_000_000L).coerceAtLeast(1L)
+                CardProgress(
+                    fraction = null,
+                    label = "Getting ${step.label}, $mb MB",
+                    detail = "",
+                )
+            }
+        }
         null -> transfer(task, null)
     }
 }

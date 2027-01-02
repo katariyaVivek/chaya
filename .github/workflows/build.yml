@@ -150,6 +150,33 @@ jobs:
         if: needs.changes.outputs.main_code == 'true'
         run: gradle assembleDebug --stacktrace
 
+      # Enforce the < 40 MB arm64-v8a release APK size cap on every PR that touches main code (not only
+      # after merge in the preview job). Without KEYSTORE_PATH, assembleRelease signs with the debug key.
+      - name: Build arm64-v8a release APK and check size cap
+        if: needs.changes.outputs.main_code == 'true'
+        run: |
+          set -euo pipefail
+          gradle assembleRelease -Pchaya.abis=arm64-v8a --stacktrace
+          python3 -c '
+          import os, sys, zipfile
+          apk = "app/build/outputs/apk/release/app-release.apk"
+          cap = 40_000_000
+          size = os.path.getsize(apk)
+          unpacked = 0
+          with zipfile.ZipFile(apk) as zf:
+              for info in zf.infolist():
+                  if info.filename.startswith("lib/") and info.filename.endswith(".so"):
+                      if "libtorrent4j.so" in info.filename:
+                          print(f"::error::{apk} must not bundle {info.filename}", file=sys.stderr)
+                          sys.exit(1)
+                      if info.compress_type != 0:
+                          unpacked += info.file_size
+          print(f"arm64-v8a release APK: {size:,} bytes ({size / 1_000_000:.2f} MB); unpacked native libs: {unpacked:,} bytes; installed: {size + unpacked:,} bytes ({(size + unpacked) / 1_000_000:.2f} MB)")
+          if size >= cap:
+              print(f"::error::{apk} is {size:,} bytes ({size / 1_000_000:.2f} MB), exceeding the {cap:,}-byte (40 MB) cap.", file=sys.stderr)
+              sys.exit(1)
+          '
+
       # Android Lint over the app's code, resources and manifest. A finding not listed in
       # app/lint-baseline.xml fails the build, a warning as much as an error.
       - name: Android Lint
@@ -254,6 +281,21 @@ jobs:
           mkdir -p dist
           gradle assembleRelease -Pchaya.abis=arm64-v8a --stacktrace
           cp app/build/outputs/apk/release/app-release.apk dist/app-release.apk
+          python3 -c '
+          import os, sys, zipfile
+          apk = "dist/app-release.apk"
+          cap = 40_000_000
+          size = os.path.getsize(apk)
+          with zipfile.ZipFile(apk) as zf:
+              for name in zf.namelist():
+                  if name.startswith("lib/") and "libtorrent4j.so" in name:
+                      print(f"::error::{apk} must not bundle {name}", file=sys.stderr)
+                      sys.exit(1)
+          print(f"{apk}: {size:,} bytes ({size / 1_000_000:.2f} MB)")
+          if size >= cap:
+              print(f"::error::{apk} is {size:,} bytes ({size / 1_000_000:.2f} MB), exceeding the {cap:,}-byte (40 MB) cap.", file=sys.stderr)
+              sys.exit(1)
+          '
           gradle assembleRelease -Pchaya.abis=x86_64 --stacktrace
           cp app/build/outputs/apk/release/app-release.apk dist/app-release-x86_64.apk
           ls -l dist
@@ -354,6 +396,21 @@ jobs:
           set -euo pipefail
           gradle assembleRelease -Pchaya.abis=arm64-v8a --stacktrace
           cp app/build/outputs/apk/release/app-release.apk Chaya-Android-preview.apk
+          python3 -c '
+          import os, sys, zipfile
+          apk = "Chaya-Android-preview.apk"
+          cap = 40_000_000
+          size = os.path.getsize(apk)
+          with zipfile.ZipFile(apk) as zf:
+              for name in zf.namelist():
+                  if name.startswith("lib/") and "libtorrent4j.so" in name:
+                      print(f"::error::{apk} must not bundle {name}", file=sys.stderr)
+                      sys.exit(1)
+          print(f"{apk}: {size:,} bytes ({size / 1_000_000:.2f} MB)")
+          if size >= cap:
+              print(f"::error::{apk} is {size:,} bytes ({size / 1_000_000:.2f} MB), exceeding the {cap:,}-byte (40 MB) cap.", file=sys.stderr)
+              sys.exit(1)
+          '
           gradle assembleRelease -Pchaya.abis=x86_64 --stacktrace
           cp app/build/outputs/apk/release/app-release.apk Chaya-Android-preview-x86_64.apk
           ls -l Chaya-Android-preview*.apk

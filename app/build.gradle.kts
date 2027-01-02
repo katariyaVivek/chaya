@@ -91,6 +91,7 @@ android {
     sourceSets {
         getByName("androidTest") {
             assets.srcDir("../desktop/core/tests/fixtures")
+            assets.srcDir(layout.buildDirectory.dir("androidTest-libtorrent/assets"))
         }
         // What the unit tests and the on-device tests both use
         listOf("test", "androidTest").forEach { getByName(it).kotlin.srcDir("src/sharedTest/java") }
@@ -141,6 +142,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // Compress remaining native libraries inside the APK so the arm64-v8a release APK stays under 40 MB.
+            useLegacyPackaging = true
+        }
     }
 
     buildFeatures {
@@ -207,10 +215,9 @@ dependencies {
     // QuickJS: runs yt-dlp's YouTube challenge solver inside the app (no separate JS runtime to ship).
     implementation(libs.quickjs.kt)
 
-    // libtorrent: downloads torrents. Each native library is an artifact of its own.
+    // libtorrent: Java API only in the APK; the native Android .so is fetched on demand via com.chaya.app.parts
+    // and verified against pinned SHA-256 sums before loading. Unit tests use the Linux library below.
     implementation(libs.libtorrent4j)
-    implementation(libs.libtorrent4j.android.arm64)
-    implementation(libs.libtorrent4j.android.x8664)
 
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
@@ -303,6 +310,29 @@ val syncRobolectricSdks by tasks.registering(Sync::class) {
     description = "Syncs pinned Robolectric SDK jars from Gradle's cache for offline unit tests"
     from(robolectricSdkConfigs)
     into(robolectricSdksDir)
+}
+
+// Supply the pinned libtorrent4j Android JARs from Gradle's own cache into androidTest assets so on-device
+// tests can serve them locally via MockWebServer without hitting Maven Central or bundling them in the app APK.
+val androidTestLibtorrentJars = configurations.create("androidTestLibtorrentJars") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}.also { config ->
+    dependencies.add(config.name, libs.libtorrent4j.android.arm64)
+    dependencies.add(config.name, libs.libtorrent4j.android.x8664)
+}
+
+val syncAndroidTestLibtorrentJars by tasks.registering(Sync::class) {
+    description = "Copies pinned libtorrent4j Android JARs from Gradle's cache into androidTest assets"
+    from(androidTestLibtorrentJars)
+    into(layout.buildDirectory.dir("androidTest-libtorrent/assets/test-parts"))
+}
+
+tasks.configureEach {
+    if (name == "mergeDebugAndroidTestAssets" || name == "generateDebugAndroidTestAssets") {
+        dependsOn(syncAndroidTestLibtorrentJars)
+    }
 }
 
 // Pre-resolve AGP's Unified Test Platform configurations into ~/.gradle/caches before booting an emulator, so

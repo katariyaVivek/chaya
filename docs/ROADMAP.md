@@ -142,6 +142,9 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
   *Said in videos* sheet opens a full-screen Stage Night clipped playlist reel in one Media3 `ExoPlayer`, interleaved
   across videos, trimmed to per-word timestamps (with 200 ms padding) when saved or subtitle line bounds otherwise,
   with swipe navigation and tap-to-open-full-video. Exporting the reel as an MP4 supercut is not yet supported.
+- **Smaller Android APK with on-demand torrent engine.** Done: native libraries are compressed in the APK and
+  `libtorrent4j`'s native library is fetched once (~6 MB, verified by pinned SHA-256) through a shared `parts/`
+  module the first time a torrent is saved or resumed, cutting the `arm64-v8a` APK under 40 MB with a CI size cap.
 - **TinyASR for subtitles, on the phone** ([#512](https://github.com/katariyaVivek/chaya/pull/512)). Done: *Make
   subtitles* hears 78 languages with small models (32 to 42 MB), in the language chosen on the card, Hindi with
   English in it among them. Next: try it on real phones (speed, battery), and on Windows.

@@ -70,6 +70,9 @@ class TorrentStarterTest {
         composeRule.onNodeWithText("A torrent comes from other people", substring = true)
             .assertIsDisplayed()
 
+        composeRule.onNodeWithText("about 6 MB", substring = true)
+            .assertIsDisplayed()
+
         composeRule.onNodeWithText("Download").assertDoesNotExist()
 
         composeRule.onNodeWithText("Save")
