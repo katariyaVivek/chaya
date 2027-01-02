@@ -113,14 +113,24 @@ class PlayerOverlayContrastTest {
                 minimum = 3.0,
             )
             assertContrast(
+                "CutTrack kept unplayed segment on $name",
+                PlayerOverlayTokens.seekTrackCutKeptUnplayed,
+                surface,
+                minimum = 3.0,
+            )
+            assertContrast(
                 "Disabled unplayed seek track on $name",
                 PlayerOverlayTokens.seekTrackDisabled,
                 surface,
                 minimum = 3.0,
             )
             val unplayedLum = luminance(compositeOver(PlayerOverlayTokens.seekTrackUnplayed, surface))
+            val keptLum = luminance(compositeOver(PlayerOverlayTokens.seekTrackCutKeptUnplayed, surface))
+            val skippedLum = luminance(compositeOver(PlayerOverlayTokens.seekTrackDisabled, surface))
             val playedLum = luminance(NightInk)
             assertTrue("Unplayed track on $name should remain softer than played NightInk", unplayedLum < playedLum)
+            assertTrue("CutTrack kept segment on $name should be brighter than skipped gap", keptLum > skippedLum)
+            assertTrue("CutTrack kept unplayed segment on $name should remain softer than played NightInk", keptLum < playedLum)
         }
 
         for ((frameName, frame) in videoFrames) {
@@ -131,6 +141,12 @@ class PlayerOverlayContrastTest {
             assertContrast(
                 "Enabled unplayed seek track on fullscreen scrim over $frameName",
                 PlayerOverlayTokens.seekTrackUnplayed,
+                floorScrim,
+                minimum = 3.0,
+            )
+            assertContrast(
+                "CutTrack kept unplayed segment on fullscreen scrim over $frameName",
+                PlayerOverlayTokens.seekTrackCutKeptUnplayed,
                 floorScrim,
                 minimum = 3.0,
             )
